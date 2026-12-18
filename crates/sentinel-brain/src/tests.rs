@@ -1,0 +1,149 @@
+use std::time::UNIX_EPOCH;
+
+use sentinel_core::{SecurityEvent, ThreatSeverity};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
+use tokio::time::timeout;
+
+use super::*;
+
+fn alert() -> Alert {
+    Alert {
+        id: "test-alert".into(),
+        timestamp: UNIX_EPOCH,
+        severity: ThreatSeverity::Critical,
+        title: "Canary touched".into(),
+        event: SecurityEvent::CanaryTriggered {
+            process: None,
+            path: "~/canary/.canary_env".into(),
+        },
+        action_taken: Some("audit_only".into()),
+    }
+}
+
+fn config(listener: &TcpListener) -> Result<BrainConfig> {
+    Ok(BrainConfig {
+        base_url: format!("http://{}/v1/", listener.local_addr()?),
+        api_key: "mock-only-key".into(),
+        ..BrainConfig::default()
+    })
+}
+
+#[tokio::test]
+async fn parses_plain_and_fenced_reports_from_chat_completions() -> Result<()> {
+    let report = json!({
+        "risk_score": 85,
+        "attack_pattern": "Credential discovery",
+        "plain_english_summary": "A decoy file was opened.",
+        "recommended_action": "Review local process history.",
+    });
+
+    for content in [report.to_string(), format!("```json\r\n{report}\r\n```")] {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let analyzer = ForensicAnalyzer::with_timeout(config(&listener)?, Duration::from_secs(3))?;
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await?;
+            let mut stream = BufReader::new(stream);
+            let mut request = String::new();
+            stream.read_line(&mut request).await?;
+            assert_eq!(request.trim_end(), "POST /v1/chat/completions HTTP/1.1");
+
+            let mut length = None;
+            let mut authorization = None;
+            loop {
+                let mut header = String::new();
+                ensure!(
+                    stream.read_line(&mut header).await? != 0,
+                    "truncated request"
+                );
+                if header == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = header.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        length = Some(value.trim().parse()?);
+                    } else if name.eq_ignore_ascii_case("authorization") {
+                        authorization = Some(value.trim().to_owned());
+                    }
+                }
+            }
+            assert_eq!(authorization.as_deref(), Some("Bearer mock-only-key"));
+            let mut body = vec![0; length.context("missing content length")?];
+            stream.read_exact(&mut body).await?;
+            let request: serde_json::Value = serde_json::from_slice(&body)?;
+            assert_eq!(request["model"], BrainConfig::default().model);
+            assert_eq!(request["messages"][0]["role"], "system");
+            let evidence = request["messages"][1]["content"]
+                .as_str()
+                .context("missing evidence")?;
+            let submitted: Alert = serde_json::from_str(evidence)?;
+            assert_eq!(submitted.id, "test-alert");
+
+            let body = json!({"choices": [{"message": {"content": content}}]}).to_string();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len(),
+            );
+            stream.get_mut().write_all(response.as_bytes()).await?;
+            Ok::<_, anyhow::Error>(())
+        });
+
+        let actual = analyzer.analyze(&alert()).await;
+        let server_result = timeout(Duration::from_secs(4), server)
+            .await
+            .context("mock server did not finish")?
+            .context("mock server task failed")?;
+        server_result?;
+        assert_eq!(serde_json::to_value(actual?)?, report);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn stalled_server_returns_a_timeout_error() -> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let analyzer = ForensicAnalyzer::with_timeout(config(&listener)?, Duration::from_millis(200))?;
+    let server = tokio::spawn(async move {
+        let _connection = listener.accept().await?;
+        std::future::pending::<Result<()>>().await
+    });
+
+    let result = timeout(Duration::from_secs(3), analyzer.analyze(&alert())).await;
+    server.abort();
+    let error = result?.expect_err("stalled server should time out");
+    assert!(error
+        .downcast_ref::<reqwest::Error>()
+        .is_some_and(reqwest::Error::is_timeout));
+    Ok(())
+}
+
+#[tokio::test]
+async fn offline_server_returns_a_network_error() -> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let analyzer = ForensicAnalyzer::with_timeout(config(&listener)?, Duration::from_secs(2))?;
+    drop(listener);
+
+    let error = analyzer
+        .analyze(&alert())
+        .await
+        .expect_err("server should be offline");
+    assert!(
+        error
+            .downcast_ref::<reqwest::Error>()
+            .is_some_and(|cause| cause.is_connect() || cause.is_timeout()),
+        "unexpected offline error: {error:#}"
+    );
+    Ok(())
+}
+
+#[test]
+fn rejects_out_of_range_risk_score() {
+    let report = json!({
+        "risk_score": 101,
+        "attack_pattern": "Credential discovery",
+        "plain_english_summary": "A decoy file was opened.",
+        "recommended_action": "Review local process history.",
+    });
+    assert!(parse_report(&report.to_string()).is_err());
+}

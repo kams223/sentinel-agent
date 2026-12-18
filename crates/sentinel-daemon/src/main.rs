@@ -5,9 +5,11 @@ use std::time::SystemTime;
 
 use anyhow::{Context, Result};
 use clap::Parser;
+use sentinel_brain::{BrainConfig, ForensicAnalyzer};
 use sentinel_canary::CanaryManager;
 use sentinel_core::{evaluate_event, Alert, SecurityEvent, ThreatSeverity};
 use sentinel_store::{sanitize_alert, AlertStore};
+use serde::Serialize;
 use tokio::{signal, sync::mpsc, task};
 use uuid::Uuid;
 
@@ -51,6 +53,20 @@ struct Args {
 async fn main() -> Result<()> {
     let args = Args::parse();
     let audit_only = args.audit_only || !args.active_defense;
+    let analyzer = match BrainConfig::from_env() {
+        Ok(config) if config.enabled => match ForensicAnalyzer::new(config) {
+            Ok(analyzer) => Some(Arc::new(analyzer)),
+            Err(error) => {
+                eprintln!("warning: AI triage unavailable: {error:#}");
+                None
+            }
+        },
+        Ok(_) => None,
+        Err(error) => {
+            eprintln!("warning: AI triage unavailable: {error:#}");
+            None
+        }
+    };
     let store = Arc::new(task::spawn_blocking(move || AlertStore::open(args.db_path)).await??);
     let controller = create_process_controller();
     let mut canaries = CanaryManager::new(args.canary_dir);
@@ -110,16 +126,53 @@ async fn main() -> Result<()> {
             event,
             action_taken: Some(action_taken),
         };
-        let store = Arc::clone(&store);
-        task::spawn_blocking(move || -> Result<()> {
-            store.insert_alert(&alert)?;
-            let line = serde_json::to_string(&sanitize_alert(&alert))?;
-            let mut stdout = io::stdout().lock();
-            writeln!(stdout, "{line}")?;
-            stdout.flush()?;
-            Ok(())
+        let alert_store = Arc::clone(&store);
+        let sanitized = task::spawn_blocking(move || -> Result<Alert> {
+            alert_store.insert_alert(&alert)?;
+            let sanitized = sanitize_alert(&alert);
+            print_json_line(&sanitized)?;
+            Ok(sanitized)
         })
         .await??;
+
+        if let Some(analyzer) = &analyzer {
+            let analyzer = Arc::clone(analyzer);
+            let store = Arc::clone(&store);
+            tokio::spawn(async move {
+                if let Err(error) = triage_alert(&analyzer, store, &sanitized).await {
+                    eprintln!(
+                        "warning: AI triage failed for alert {}: {error:#}",
+                        sanitized.id
+                    );
+                }
+            });
+        }
     }
+    Ok(())
+}
+
+async fn triage_alert(
+    analyzer: &ForensicAnalyzer,
+    store: Arc<AlertStore>,
+    sanitized: &Alert,
+) -> Result<()> {
+    let report = analyzer.analyze(sanitized).await?;
+    let alert_id = sanitized.id.clone();
+    task::spawn_blocking(move || -> Result<()> {
+        store.save_triage_report(&alert_id, &report)?;
+        print_json_line(&serde_json::json!({
+            "type": "triage_report",
+            "alert_id": alert_id,
+            "report": report,
+        }))
+    })
+    .await?
+}
+
+fn print_json_line(value: &impl Serialize) -> Result<()> {
+    let line = serde_json::to_string(value)?;
+    let mut stdout = io::stdout().lock();
+    writeln!(stdout, "{line}")?;
+    stdout.flush()?;
     Ok(())
 }

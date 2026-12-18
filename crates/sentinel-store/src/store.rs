@@ -4,7 +4,7 @@ use std::time::UNIX_EPOCH;
 
 use anyhow::{anyhow, Context, Result};
 use rusqlite::{params, Connection};
-use sentinel_core::Alert;
+use sentinel_core::{Alert, TriageReport};
 
 /// Synchronous SQLite access. Async callers should use a blocking task.
 pub struct AlertStore {
@@ -17,14 +17,19 @@ impl AlertStore {
         let connection = Connection::open(path)
             .with_context(|| format!("could not open alert database {}", path.display()))?;
         connection.execute_batch(
-            "CREATE TABLE IF NOT EXISTS alerts (
+            "PRAGMA foreign_keys = ON;
+            CREATE TABLE IF NOT EXISTS alerts (
                 id TEXT PRIMARY KEY NOT NULL,
                 timestamp_seconds INTEGER NOT NULL,
                 timestamp_nanos INTEGER NOT NULL,
                 payload TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS alerts_recent
-                ON alerts (timestamp_seconds DESC, timestamp_nanos DESC, id DESC);",
+                ON alerts (timestamp_seconds DESC, timestamp_nanos DESC, id DESC);
+            CREATE TABLE IF NOT EXISTS triage_reports (
+                alert_id TEXT PRIMARY KEY NOT NULL REFERENCES alerts(id) ON DELETE CASCADE,
+                payload TEXT NOT NULL
+            );",
         )?;
         Ok(Self {
             connection: Mutex::new(connection),
@@ -67,6 +72,20 @@ impl AlertStore {
         }
         Ok(alerts)
     }
+
+    pub fn save_triage_report(&self, alert_id: &str, report: &TriageReport) -> Result<()> {
+        let payload = serde_json::to_string(report)?;
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| anyhow!("alert database lock poisoned"))?;
+        connection.execute(
+            "INSERT INTO triage_reports (alert_id, payload) VALUES (?1, ?2)
+             ON CONFLICT (alert_id) DO UPDATE SET payload = excluded.payload",
+            params![alert_id, payload],
+        )?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -95,16 +114,32 @@ mod tests {
         let mut newer = older.clone();
         newer.id = "newer".into();
         newer.timestamp += Duration::from_millis(1);
+        let mut report = TriageReport {
+            risk_score: 80,
+            attack_pattern: "Credential discovery".into(),
+            plain_english_summary: "A canary file was opened.".into(),
+            recommended_action: "Review local process history.".into(),
+        };
         {
             let store = AlertStore::open(&path)?;
             store.insert_alert(&newer)?;
             store.insert_alert(&older)?;
+            assert!(store.save_triage_report("missing", &report).is_err());
+            store.save_triage_report(&newer.id, &report)?;
+            report.risk_score = 90;
+            store.save_triage_report(&newer.id, &report)?;
         }
 
         let store = AlertStore::open(&path)?;
         assert!(store.get_recent_alerts(0)?.is_empty());
         assert_eq!(store.get_recent_alerts(1)?[0].id, newer.id);
         let alerts = store.get_recent_alerts(10)?;
+        let stored_report: String = Connection::open(&path)?.query_row(
+            "SELECT payload FROM triage_reports WHERE alert_id = ?1",
+            [&newer.id],
+            |row| row.get(0),
+        )?;
+        assert_eq!(stored_report, serde_json::to_string(&report)?);
         assert_eq!(
             serde_json::to_value(alerts)?,
             serde_json::to_value([newer, older])?
