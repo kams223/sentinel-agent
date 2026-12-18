@@ -1,1 +1,119 @@
 //! Windows platform integration for Sentinel.
+
+#![cfg(target_os = "windows")]
+
+use std::io;
+
+use anyhow::{ensure, Context, Result};
+use sentinel_core::ProcessController;
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, NTSTATUS};
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, TerminateProcess, PROCESS_SUSPEND_RESUME, PROCESS_TERMINATE,
+};
+
+#[link(name = "ntdll")]
+extern "system" {
+    fn NtSuspendProcess(process: HANDLE) -> NTSTATUS;
+    fn NtResumeProcess(process: HANDLE) -> NTSTATUS;
+}
+
+pub struct WindowsProcessController;
+
+impl ProcessController for WindowsProcessController {
+    fn suspend_process(&self, pid: u32) -> Result<()> {
+        let process = ProcessHandle::open(pid)?;
+        // SAFETY: The handle is live and was opened with suspend/resume access.
+        let status = unsafe { NtSuspendProcess(process.0) };
+        ensure!(
+            status >= 0,
+            "NtSuspendProcess failed for PID {pid} with NTSTATUS 0x{:08X}",
+            status as u32
+        );
+        Ok(())
+    }
+
+    fn resume_process(&self, pid: u32) -> Result<()> {
+        let process = ProcessHandle::open(pid)?;
+        // SAFETY: The handle is live and was opened with suspend/resume access.
+        let status = unsafe { NtResumeProcess(process.0) };
+        ensure!(
+            status >= 0,
+            "NtResumeProcess failed for PID {pid} with NTSTATUS 0x{:08X}",
+            status as u32
+        );
+        Ok(())
+    }
+
+    fn kill_process(&self, pid: u32) -> Result<()> {
+        let process = ProcessHandle::open(pid)?;
+        // SAFETY: The handle is live and was opened with terminate access.
+        if unsafe { TerminateProcess(process.0, 1) } == 0 {
+            return Err(io::Error::last_os_error())
+                .with_context(|| format!("TerminateProcess failed for PID {pid}"));
+        }
+        Ok(())
+    }
+}
+
+struct ProcessHandle(HANDLE);
+
+impl ProcessHandle {
+    fn open(pid: u32) -> Result<Self> {
+        // SAFETY: OpenProcess accepts a PID and returns an owned handle or null.
+        let handle = unsafe { OpenProcess(PROCESS_SUSPEND_RESUME | PROCESS_TERMINATE, 0, pid) };
+        if handle.is_null() {
+            return Err(io::Error::last_os_error())
+                .with_context(|| format!("OpenProcess failed for PID {pid}"));
+        }
+        Ok(Self(handle))
+    }
+}
+
+impl Drop for ProcessHandle {
+    fn drop(&mut self) {
+        // SAFETY: This wrapper owns the handle and closes it exactly once.
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Child, Command, Stdio};
+
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+    use super::*;
+
+    struct ChildGuard(Child);
+
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[test]
+    fn suspends_resumes_and_terminates_child() -> Result<()> {
+        let mut child = ChildGuard(
+            Command::new("ping.exe")
+                .args(["-n", "10", "127.0.0.1"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .context("failed to start ping.exe")?,
+        );
+        let controller = WindowsProcessController;
+        let pid = child.0.id();
+
+        controller.suspend_process(pid)?;
+        controller.resume_process(pid)?;
+        controller.kill_process(pid)?;
+
+        let status = child.0.wait()?;
+        assert_eq!(status.code(), Some(1));
+        Ok(())
+    }
+}

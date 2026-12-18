@@ -2,3 +2,15 @@
 name = "sentinel-daemon"
 version.workspace = true
 edition.workspace = true
+
+[dependencies]
+sentinel-core = { path = "../sentinel-core" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+sentinel-os-linux = { path = "../sentinel-os-linux" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+sentinel-os-macos = { path = "../sentinel-os-macos" }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+sentinel-os-windows = { path = "../sentinel-os-windows" }

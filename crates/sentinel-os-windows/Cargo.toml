@@ -2,3 +2,8 @@
 name = "sentinel-os-windows"
 version.workspace = true
 edition.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+anyhow.workspace = true
+sentinel-core = { path = "../sentinel-core" }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
