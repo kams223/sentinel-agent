@@ -28,7 +28,8 @@ pub enum SecurityEvent {
         process: ProcessContext,
     },
     CanaryTriggered {
-        process: ProcessContext,
+        /// Filesystem watchers may report a path without identifying its caller.
+        process: Option<ProcessContext>,
         path: PathBuf,
     },
     SuspiciousEgress {

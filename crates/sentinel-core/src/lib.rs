@@ -1,7 +1,9 @@
 //! Shared domain types and interfaces for Sentinel.
 
 pub mod events;
+pub mod rules;
 pub mod traits;
 
 pub use events::{Alert, ProcessContext, SecurityEvent, ThreatSeverity};
+pub use rules::evaluate_event;
 pub use traits::{ProcessController, TelemetryProvider};
