@@ -4,6 +4,7 @@ use std::time::UNIX_EPOCH;
 
 use anyhow::{anyhow, Context, Result};
 use rusqlite::{params, Connection};
+use sentinel_core::ipc::AlertWithTriage;
 use sentinel_core::{Alert, TriageReport};
 
 /// Synchronous SQLite access. Async callers should use a blocking task.
@@ -54,21 +55,34 @@ impl AlertStore {
     }
 
     pub fn get_recent_alerts(&self, limit: usize) -> Result<Vec<Alert>> {
+        Ok(self
+            .get_recent_alerts_with_triage(limit)?
+            .into_iter()
+            .map(|entry| entry.alert)
+            .collect())
+    }
+
+    pub fn get_recent_alerts_with_triage(&self, limit: usize) -> Result<Vec<AlertWithTriage>> {
         let limit = i64::try_from(limit).context("alert limit exceeds SQLite range")?;
         let connection = self
             .connection
             .lock()
             .map_err(|_| anyhow!("alert database lock poisoned"))?;
         let mut query = connection.prepare_cached(
-            "SELECT payload FROM alerts
-             ORDER BY timestamp_seconds DESC, timestamp_nanos DESC, id DESC
+            "SELECT alerts.payload, triage_reports.payload FROM alerts
+             LEFT JOIN triage_reports ON triage_reports.alert_id = alerts.id
+             ORDER BY alerts.timestamp_seconds DESC, alerts.timestamp_nanos DESC, alerts.id DESC
              LIMIT ?1",
         )?;
         let mut rows = query.query([limit])?;
         let mut alerts = Vec::new();
         while let Some(row) = rows.next()? {
             let payload: String = row.get(0)?;
-            alerts.push(serde_json::from_str(&payload)?);
+            let report: Option<String> = row.get(1)?;
+            alerts.push(AlertWithTriage {
+                alert: serde_json::from_str(&payload)?,
+                triage_report: report.as_deref().map(serde_json::from_str).transpose()?,
+            });
         }
         Ok(alerts)
     }

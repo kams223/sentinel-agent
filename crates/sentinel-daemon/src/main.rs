@@ -8,6 +8,7 @@ use clap::Parser;
 use sentinel_brain::{BrainConfig, ForensicAnalyzer};
 use sentinel_canary::CanaryManager;
 use sentinel_core::{evaluate_event, Alert, SecurityEvent, ThreatSeverity};
+use sentinel_daemon::ipc::{IpcServer, ManagedProcesses, DEFAULT_ENDPOINT};
 use sentinel_store::{sanitize_alert, AlertStore};
 use serde::Serialize;
 use tokio::{signal, sync::mpsc, task};
@@ -68,30 +69,39 @@ async fn main() -> Result<()> {
         }
     };
     let store = Arc::new(task::spawn_blocking(move || AlertStore::open(args.db_path)).await??);
-    let controller = create_process_controller();
+    let processes = Arc::new(ManagedProcesses::new(create_process_controller()));
+    let ipc = IpcServer::bind(
+        DEFAULT_ENDPOINT,
+        Arc::clone(&store),
+        Arc::clone(&processes),
+        audit_only,
+    )
+    .await
+    .context("could not bind local IPC endpoint")?;
     let mut canaries = CanaryManager::new(args.canary_dir);
     canaries
         .deploy()
         .await
         .context("could not deploy canaries")?;
-    let (tx, mut rx) = mpsc::channel(128);
+    let (tx, rx) = mpsc::channel(128);
     let _watcher = canaries
         .watch(tx)
         .context("could not start canary watcher")?;
-    let shutdown = signal::ctrl_c();
-    tokio::pin!(shutdown);
+    tokio::select! {
+        result = signal::ctrl_c() => result.context("could not listen for Ctrl+C"),
+        result = ipc.run() => result.context("local IPC server failed"),
+        result = run_telemetry(rx, store, analyzer, processes, audit_only) => result,
+    }
+}
 
-    loop {
-        let event = tokio::select! {
-            result = &mut shutdown => {
-                result.context("could not listen for Ctrl+C")?;
-                break;
-            }
-            event = rx.recv() => match event {
-                Some(event) => event,
-                None => break,
-            },
-        };
+async fn run_telemetry(
+    mut rx: mpsc::Receiver<SecurityEvent>,
+    store: Arc<AlertStore>,
+    analyzer: Option<Arc<ForensicAnalyzer>>,
+    processes: Arc<ManagedProcesses>,
+    audit_only: bool,
+) -> Result<()> {
+    while let Some(event) = rx.recv().await {
         let Some(severity @ (ThreatSeverity::High | ThreatSeverity::Critical)) =
             evaluate_event(&event)
         else {
@@ -113,7 +123,7 @@ async fn main() -> Result<()> {
         let action_taken = match (audit_only, pid) {
             (true, _) => "audit_only".into(),
             (false, None) => "pid_unavailable".into(),
-            (false, Some(pid)) => match controller.suspend_process(pid) {
+            (false, Some(pid)) => match processes.suspend(pid) {
                 Ok(()) => "suspended".into(),
                 Err(error) => format!("suspend_failed: {error:#}"),
             },

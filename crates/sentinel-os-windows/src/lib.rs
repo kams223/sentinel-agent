@@ -2,6 +2,10 @@
 
 #![cfg(target_os = "windows")]
 
+mod pipe_security;
+
+pub use pipe_security::create_private_pipe;
+
 use std::io;
 
 use anyhow::{ensure, Context, Result};

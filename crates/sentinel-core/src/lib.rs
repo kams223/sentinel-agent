@@ -1,6 +1,7 @@
 //! Shared domain types and interfaces for Sentinel.
 
 pub mod events;
+pub mod ipc;
 pub mod rules;
 pub mod traits;
 pub mod triage;

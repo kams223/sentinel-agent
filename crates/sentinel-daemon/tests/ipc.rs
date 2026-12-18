@@ -1,0 +1,137 @@
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, UNIX_EPOCH};
+
+use anyhow::{Context, Result};
+use futures_util::{SinkExt, StreamExt};
+use sentinel_core::{Alert, ProcessController, SecurityEvent, ThreatSeverity, TriageReport};
+use sentinel_daemon::ipc::{IpcServer, ManagedProcesses};
+use sentinel_store::AlertStore;
+use serde_json::{json, Value};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::time::timeout;
+use tokio_util::codec::{Framed, LinesCodec};
+
+type Calls = Arc<Mutex<Vec<(&'static str, u32)>>>;
+
+struct TestController(Calls);
+
+impl ProcessController for TestController {
+    fn suspend_process(&self, pid: u32) -> Result<()> {
+        self.0.lock().unwrap().push(("suspend", pid));
+        Ok(())
+    }
+
+    fn resume_process(&self, pid: u32) -> Result<()> {
+        self.0.lock().unwrap().push(("resume", pid));
+        Ok(())
+    }
+
+    fn kill_process(&self, pid: u32) -> Result<()> {
+        self.0.lock().unwrap().push(("kill", pid));
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn local_client_queries_alerts_and_controls_only_managed_pids() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    #[cfg(unix)]
+    let socket_path = directory.path().join("test.sock");
+    #[cfg(unix)]
+    let endpoint = socket_path
+        .to_str()
+        .context("test socket path must be UTF-8")?;
+    #[cfg(windows)]
+    let name = format!(r"\\.\pipe\sentinel-test-{}", uuid::Uuid::new_v4());
+    #[cfg(windows)]
+    let endpoint = name.as_str();
+
+    let db_path = directory.path().join("sentinel.db");
+    let store = tokio::task::spawn_blocking(move || -> Result<AlertStore> {
+        let store = AlertStore::open(db_path)?;
+        store.insert_alert(&Alert {
+            id: "alert-1".into(),
+            timestamp: UNIX_EPOCH,
+            severity: ThreatSeverity::Critical,
+            title: "Canary triggered".into(),
+            event: SecurityEvent::CanaryTriggered {
+                process: None,
+                path: ".canary_env".into(),
+            },
+            action_taken: None,
+        })?;
+        store.save_triage_report(
+            "alert-1",
+            &TriageReport {
+                risk_score: 80,
+                attack_pattern: "Credential discovery".into(),
+                plain_english_summary: "A decoy was touched.".into(),
+                recommended_action: "Review process history.".into(),
+            },
+        )?;
+        Ok(store)
+    })
+    .await??;
+
+    let calls = Calls::default();
+    let processes = Arc::new(ManagedProcesses::new(Box::new(TestController(Arc::clone(
+        &calls,
+    )))));
+    let pid = 1234 + u32::from(std::process::id() == 1234);
+    let kill_pid = pid + 2;
+    processes.suspend(pid)?;
+    processes.suspend(pid)?;
+    processes.suspend(kill_pid)?;
+    let server = IpcServer::bind(endpoint, Arc::new(store), processes, false).await?;
+    let server = tokio::spawn(server.run());
+    #[cfg(unix)]
+    let stream = tokio::net::UnixStream::connect(endpoint).await?;
+    #[cfg(windows)]
+    let stream = tokio::net::windows::named_pipe::ClientOptions::new().open(endpoint)?;
+    let mut client = Framed::new(stream, LinesCodec::new());
+
+    let pong = exchange(&mut client, json!({"cmd":"ping"})).await?;
+    assert_eq!(
+        pong,
+        json!({"type":"pong","status":"running","mode":"active_defense"})
+    );
+
+    let recent = exchange(&mut client, json!({"cmd":"get_recent_alerts","limit":20})).await?;
+    assert_eq!(recent["type"], "recent_alerts");
+    assert_eq!(recent["alerts"][0]["alert"]["id"], "alert-1");
+    assert_eq!(recent["alerts"][0]["triage_report"]["risk_score"], 80);
+
+    let unmanaged = exchange(&mut client, json!({"cmd":"kill_pid","pid":0})).await?;
+    assert_eq!(unmanaged["type"], "error");
+    let resumed = exchange(&mut client, json!({"cmd":"resume_pid","pid":pid})).await?;
+    assert_eq!(resumed, json!({"type":"process_resumed","pid":pid}));
+    let killed = exchange(&mut client, json!({"cmd":"kill_pid","pid":kill_pid})).await?;
+    assert_eq!(killed, json!({"type":"process_killed","pid":kill_pid}));
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [
+            ("suspend", pid),
+            ("suspend", kill_pid),
+            ("resume", pid),
+            ("kill", kill_pid)
+        ]
+    );
+
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
+    #[cfg(unix)]
+    assert!(!socket_path.exists());
+    Ok(())
+}
+
+async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
+    client: &mut Framed<S, LinesCodec>,
+    request: Value,
+) -> Result<Value> {
+    timeout(Duration::from_secs(5), async {
+        client.send(request.to_string()).await?;
+        let line = client.next().await.context("IPC connection closed")??;
+        Ok(serde_json::from_str(&line)?)
+    })
+    .await?
+}
