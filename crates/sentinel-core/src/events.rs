@@ -36,6 +36,11 @@ pub enum SecurityEvent {
         process: ProcessContext,
         destination: SocketAddr,
     },
+    SuspiciousExecutionChain {
+        child: ProcessContext,
+        parent_name: String,
+        reason: String,
+    },
     RapidEnumerationBurst {
         process: ProcessContext,
         entry_count: u64,

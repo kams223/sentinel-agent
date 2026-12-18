@@ -1,0 +1,138 @@
+use super::*;
+
+fn process(pid: u32, ppid: Option<u32>, name: &str) -> ProcessContext {
+    ProcessContext {
+        pid,
+        ppid,
+        name: name.into(),
+        cmdline: Vec::new(),
+        exe_path: None,
+        is_signed: None,
+    }
+}
+
+#[test]
+fn benign_spawns_do_not_trigger_lotl() {
+    let mut analyzer = BehaviorAnalyzer::new();
+    for (parent, child) in [
+        (Some("explorer.exe"), "chrome.exe"),
+        (Some("explorer.exe"), "powershell.exe"),
+        (Some("chrome.exe"), "powershell.exe.helper"),
+        (Some("chromedriver"), "powershell.exe"),
+        (None, "powershell.exe"),
+    ] {
+        assert!(analyzer
+            .inspect_process(&process(2, Some(1), child), parent)
+            .is_empty());
+    }
+}
+
+#[test]
+fn lotl_matches_case_and_exe_suffix_and_preserves_context() {
+    let mut analyzer = BehaviorAnalyzer::new();
+    let proc = process(2, Some(1), "PowerShell.EXE");
+    let events = analyzer.inspect_process(&proc, Some("ChRoMe.ExE"));
+    assert!(matches!(
+        events.as_slice(),
+        [SecurityEvent::SuspiciousExecutionChain { child, parent_name, reason }]
+            if child.pid == proc.pid && child.name == proc.name
+                && parent_name == "ChRoMe.ExE" && !reason.is_empty()
+    ));
+    assert!(matches!(
+        evaluate_event(&events[0]),
+        Some(ThreatSeverity::High)
+    ));
+
+    let shell = process(3, Some(1), "bash");
+    assert!(matches!(
+        analyzer.inspect_process(&shell, Some("slack")).as_slice(),
+        [SecurityEvent::SuspiciousExecutionChain { .. }]
+    ));
+}
+
+#[test]
+fn four_recon_commands_at_the_window_boundary_are_critical() {
+    let mut analyzer = BehaviorAnalyzer::new();
+    let start = Instant::now();
+    for (pid, name, offset) in [
+        (20, "WHOAMI.EXE", 0),
+        (21, "hostname", 400),
+        (22, "ipconfig", 800),
+    ] {
+        let proc = process(pid, Some(10), name);
+        assert!(analyzer
+            .inspect_at(&proc, None, start + Duration::from_millis(offset))
+            .is_empty());
+    }
+    let fourth = process(23, Some(10), "netstat");
+    let events = analyzer.inspect_at(&fourth, None, start + BURST_WINDOW);
+    assert!(matches!(
+        events.as_slice(),
+        [SecurityEvent::RapidEnumerationBurst { process, entry_count: 4 }]
+            if process.pid == fourth.pid && process.ppid == Some(10)
+    ));
+    assert!(matches!(
+        evaluate_event(&events[0]),
+        Some(ThreatSeverity::Critical)
+    ));
+
+    let fifth = process(24, Some(10), "ps");
+    assert!(matches!(
+        analyzer
+            .inspect_at(&fifth, None, start + BURST_WINDOW)
+            .as_slice(),
+        [SecurityEvent::RapidEnumerationBurst { entry_count: 5, .. }]
+    ));
+}
+
+#[test]
+fn burst_counts_are_isolated_by_parent_and_pruned_by_age() {
+    let mut analyzer = BehaviorAnalyzer::new();
+    let start = Instant::now();
+    for (pid, parent, name, offset) in [
+        (20, Some(10), "whoami", 0),
+        (21, Some(11), "whoami", 50),
+        (22, Some(10), "hostname", 100),
+        (23, Some(10), "ipconfig", 200),
+        (24, Some(11), "hostname", 300),
+        (25, Some(10), "net.exe.helper", 400),
+        (26, Some(10), "netstat", 2001),
+    ] {
+        assert!(analyzer
+            .inspect_at(
+                &process(pid, parent, name),
+                None,
+                start + Duration::from_millis(offset)
+            )
+            .is_empty());
+    }
+    let fourth_in_window = process(27, Some(10), "tasklist.exe");
+    assert!(matches!(
+        analyzer
+            .inspect_at(&fourth_in_window, None, start + Duration::from_millis(2002))
+            .as_slice(),
+        [SecurityEvent::RapidEnumerationBurst { entry_count: 4, .. }]
+    ));
+
+    analyzer.inspect_at(
+        &process(28, None, "chrome"),
+        None,
+        start + Duration::from_secs(5),
+    );
+    assert!(analyzer.recon_counts.is_empty());
+    assert!(analyzer.recon_spawns.is_empty());
+}
+
+#[test]
+fn recon_with_an_unknown_parent_does_not_form_a_burst() {
+    let mut analyzer = BehaviorAnalyzer::new();
+    let start = Instant::now();
+    for pid in 20..25 {
+        for parent in [None, Some(0)] {
+            assert!(analyzer
+                .inspect_at(&process(pid, parent, "uname"), None, start)
+                .is_empty());
+        }
+    }
+    assert!(analyzer.recon_spawns.is_empty());
+}

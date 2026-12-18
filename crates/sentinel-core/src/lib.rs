@@ -7,6 +7,6 @@ pub mod traits;
 pub mod triage;
 
 pub use events::{Alert, ProcessContext, SecurityEvent, ThreatSeverity};
-pub use rules::evaluate_event;
+pub use rules::{evaluate_event, BehaviorAnalyzer};
 pub use traits::{ProcessController, TelemetryProvider};
 pub use triage::TriageReport;

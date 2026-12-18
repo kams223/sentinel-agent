@@ -116,6 +116,9 @@ async fn run_telemetry(
             SecurityEvent::RapidEnumerationBurst { process, .. } => {
                 ("Rapid enumeration burst", Some(process.pid))
             }
+            SecurityEvent::SuspiciousExecutionChain { child, .. } => {
+                ("Suspicious execution chain", Some(child.pid))
+            }
             SecurityEvent::ProcessSpawned { .. } | SecurityEvent::SuspiciousEgress { .. } => {
                 continue
             }

@@ -54,6 +54,15 @@ fn sanitize_with_home(alert: &Alert, home: Option<&Path>) -> Alert {
         SecurityEvent::ProcessSpawned { process }
         | SecurityEvent::SuspiciousEgress { process, .. }
         | SecurityEvent::RapidEnumerationBurst { process, .. } => clean_process(process),
+        SecurityEvent::SuspiciousExecutionChain {
+            child,
+            parent_name,
+            reason,
+        } => {
+            clean_process(child);
+            *parent_name = clean(parent_name);
+            *reason = clean(reason);
+        }
         SecurityEvent::CanaryTriggered { process, path } => {
             *path = clean_path(path);
             if let Some(process) = process {
