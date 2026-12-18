@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use sha2::{Digest, Sha256};
 use tokio::fs::{self, OpenOptions};
 use tokio::io::AsyncWriteExt;
@@ -49,28 +49,42 @@ impl CanaryManager {
         &self.hashes
     }
 
-    /// Deploys decoys before monitoring begins. Existing files are preserved.
+    /// Deploys decoys before monitoring begins and reuses intact decoys on restart.
     pub async fn deploy(&mut self) -> Result<()> {
         fs::create_dir_all(&self.directory).await?;
         self.directory = fs::canonicalize(&self.directory).await?;
 
         for (name, contents) in DECOYS {
             let path = self.directory.join(name);
-            if self.hashes.contains_key(&path) {
-                continue;
-            }
-
-            let mut file = OpenOptions::new()
+            let file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(&path)
-                .await
-                .with_context(|| format!("could not create canary {}", path.display()))?;
-            let result = write_decoy(&mut file, contents.as_bytes()).await;
-            drop(file);
-            if let Err(error) = result {
-                let _ = fs::remove_file(&path).await;
-                return Err(error).with_context(|| format!("could not write {}", path.display()));
+                .await;
+            match file {
+                Ok(mut file) => {
+                    let result = write_decoy(&mut file, contents.as_bytes()).await;
+                    drop(file);
+                    if let Err(error) = result {
+                        let _ = fs::remove_file(&path).await;
+                        return Err(error)
+                            .with_context(|| format!("could not write {}", path.display()));
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let metadata = fs::symlink_metadata(&path).await?;
+                    ensure!(
+                        metadata.is_file()
+                            && metadata.len() == contents.len() as u64
+                            && fs::read(&path).await? == contents.as_bytes(),
+                        "existing file differs from deployed canary: {}",
+                        path.display()
+                    );
+                }
+                Err(error) => {
+                    return Err(error)
+                        .with_context(|| format!("could not create canary {}", path.display()));
+                }
             }
             self.hashes.insert(path, Sha256::digest(contents).into());
         }

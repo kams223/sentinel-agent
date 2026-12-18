@@ -1,0 +1,161 @@
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use regex::{Regex, RegexBuilder};
+use sentinel_core::{Alert, ProcessContext, SecurityEvent};
+
+const REDACTED: &str = "[REDACTED]";
+const SECRET_NAME: &str = r"[a-z0-9_-]*(?:aws[_-]secret|password|passwd|secret|token|api[_-]?key|private[_-]?key|access[_-]?key)[a-z0-9_-]*";
+
+static ASSIGNMENT: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r#"(?i)(\b{SECRET_NAME}["']?[ \t]*[:=][ \t]*)(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s,;]+)"#
+    ))
+});
+static SECRET_OPTION: LazyLock<Result<Regex, regex::Error>> =
+    LazyLock::new(|| Regex::new(&format!(r"(?i)^--?{SECRET_NAME}$")));
+static TOKEN: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|| {
+    Regex::new(
+        r"(?is)\bbearer[ \t]+[a-z0-9._~+/-]+=*|\b(?:ghp_|github_pat_|sk[-_])[a-z0-9_-]+|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)",
+    )
+});
+
+/// Returns a redacted copy suitable for telemetry. Keeps the original intact.
+pub fn sanitize_alert(alert: &Alert) -> Alert {
+    sanitize_with_home(alert, dirs::home_dir().as_deref())
+}
+
+fn sanitize_with_home(alert: &Alert, home: Option<&Path>) -> Alert {
+    let home = home.and_then(|path| home_pattern(path).ok().flatten());
+    let clean = |value: &str| sanitize_text(value, home.as_ref());
+    let clean_path = |path: &Path| PathBuf::from(clean(&path.to_string_lossy()));
+    let clean_process = |process: &mut ProcessContext| {
+        process.name = clean(&process.name);
+        let mut redact_next = false;
+        for arg in &mut process.cmdline {
+            let sensitive_option = SECRET_OPTION
+                .as_ref()
+                .is_ok_and(|pattern| pattern.is_match(arg));
+            *arg = if redact_next {
+                REDACTED.into()
+            } else {
+                clean(arg)
+            };
+            redact_next = sensitive_option;
+        }
+        process.exe_path = process.exe_path.as_deref().map(clean_path);
+    };
+
+    let mut sanitized = alert.clone();
+    sanitized.id = clean(&sanitized.id);
+    sanitized.title = clean(&sanitized.title);
+    sanitized.action_taken = sanitized.action_taken.as_deref().map(clean);
+    match &mut sanitized.event {
+        SecurityEvent::ProcessSpawned { process }
+        | SecurityEvent::SuspiciousEgress { process, .. }
+        | SecurityEvent::RapidEnumerationBurst { process, .. } => clean_process(process),
+        SecurityEvent::CanaryTriggered { process, path } => {
+            *path = clean_path(path);
+            if let Some(process) = process {
+                clean_process(process);
+            }
+        }
+    }
+    sanitized
+}
+
+fn home_pattern(path: &Path) -> Result<Option<Regex>, regex::Error> {
+    let home = path.to_string_lossy();
+    if home.is_empty() || path.parent().is_none() {
+        return Ok(None);
+    }
+    let pattern = if cfg!(windows) {
+        let home = home.strip_prefix(r"\\?\").unwrap_or(&home);
+        let segments = home
+            .split(['\\', '/'])
+            .map(regex::escape)
+            .collect::<Vec<_>>();
+        format!(r"(?:\\\\\?\\)?{}", segments.join(r"[\\/]"))
+    } else {
+        regex::escape(&home)
+    };
+    RegexBuilder::new(&pattern)
+        .case_insensitive(cfg!(windows))
+        .build()
+        .map(Some)
+}
+
+fn sanitize_text(value: &str, home: Option<&Regex>) -> String {
+    let (Ok(tokens), Ok(assignments)) = (&*TOKEN, &*ASSIGNMENT) else {
+        return REDACTED.into();
+    };
+    let value = tokens.replace_all(value, REDACTED);
+    let value = assignments.replace_all(&value, "${1}[REDACTED]");
+    match home {
+        Some(home) => home.replace_all(&value, "~").into_owned(),
+        None => value.into_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::UNIX_EPOCH;
+
+    use anyhow::{Context, Result};
+    use sentinel_core::ThreatSeverity;
+
+    use super::*;
+
+    #[test]
+    fn redacts_home_paths_and_secrets_in_nested_telemetry() -> Result<()> {
+        let home = dirs::home_dir().context("test needs a home directory")?;
+        let alert = Alert {
+            id: "example-id".into(),
+            timestamp: UNIX_EPOCH,
+            severity: ThreatSeverity::Critical,
+            title: "AWS_SECRET_ACCESS_KEY='sensitive words'".into(),
+            event: SecurityEvent::CanaryTriggered {
+                path: home.join(".canary_env"),
+                process: Some(ProcessContext {
+                    pid: 42,
+                    ppid: None,
+                    name: "Bearer bearer-secret".into(),
+                    cmdline: vec![
+                        "--api-key".into(),
+                        "separate-secret".into(),
+                        "ghp_githubsecret".into(),
+                        "sk-modelsecret".into(),
+                        "ordinary-argument".into(),
+                    ],
+                    exe_path: Some(home.join("bin").join("sample")),
+                    is_signed: None,
+                }),
+            },
+            action_taken: Some("DB_PASSWORD=\"embedded secret\"".into()),
+        };
+
+        let sanitized = sanitize_alert(&alert);
+        let serialized = serde_json::to_string(&sanitized)?;
+        for secret in [
+            "sensitive words",
+            "bearer-secret",
+            "separate-secret",
+            "githubsecret",
+            "modelsecret",
+            "embedded secret",
+        ] {
+            assert!(!serialized.contains(secret), "leaked {secret}");
+        }
+        assert!(serialized.contains("ordinary-argument"));
+        assert!(serialized.contains(REDACTED));
+        assert!(matches!(
+            sanitized.event,
+            SecurityEvent::CanaryTriggered { path, process: Some(process) }
+                if path.starts_with("~")
+                    && process.pid == 42
+                    && process.exe_path.as_ref().is_some_and(|path| path.starts_with("~"))
+        ));
+        assert!(alert.title.contains("sensitive words"));
+        Ok(())
+    }
+}
