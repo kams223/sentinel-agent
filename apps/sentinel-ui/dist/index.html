@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Sentinel</title>
+    <link rel="stylesheet" href="sentinel.css">
+    <script src="sentinel.js" defer></script>
+  </head>
+  <body>
+    <main class="companion">
+      <header data-tauri-drag-region>
+        <h1 data-tauri-drag-region>Sentinel</h1>
+      </header>
+      <section class="status-card" data-tone="pending" aria-label="Daemon status">
+        <div class="status-copy" role="status" aria-live="polite">
+          <h2 id="status">Connecting…</h2>
+          <p id="detail">Checking the local daemon.</p>
+        </div>
+        <button id="refresh" type="button">Refresh</button>
+      </section>
+    </main>
+  </body>
+</html>

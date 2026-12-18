@@ -1,0 +1,76 @@
+use std::io;
+use std::time::Duration;
+
+use sentinel_core::ipc::{IpcRequest, IpcResponse};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::time::timeout;
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
+
+pub async fn send(request: IpcRequest) -> Result<IpcResponse, String> {
+    timeout(REQUEST_TIMEOUT, async {
+        let stream = connect().await.map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
+                "Sentinel daemon is offline.".to_owned()
+            }
+            io::ErrorKind::PermissionDenied => "Access to Sentinel daemon was denied.".to_owned(),
+            _ => format!("Could not connect to Sentinel daemon: {error}"),
+        })?;
+        exchange(stream, request).await
+    })
+    .await
+    .map_err(|_| "Sentinel daemon did not respond in time.".to_owned())?
+}
+
+async fn exchange(
+    mut stream: impl AsyncRead + AsyncWrite + Unpin,
+    request: IpcRequest,
+) -> Result<IpcResponse, String> {
+    let mut line = serde_json::to_vec(&request).map_err(|error| error.to_string())?;
+    line.push(b'\n');
+    stream
+        .write_all(&line)
+        .await
+        .map_err(|error| error.to_string())?;
+    stream.flush().await.map_err(|error| error.to_string())?;
+
+    let mut line = Vec::new();
+    BufReader::new(stream)
+        .take(MAX_RESPONSE_BYTES + 1)
+        .read_until(b'\n', &mut line)
+        .await
+        .map_err(|error| error.to_string())?;
+    if line.len() as u64 > MAX_RESPONSE_BYTES {
+        return Err("Sentinel daemon response exceeded the size limit.".to_owned());
+    }
+    if line.last() != Some(&b'\n') {
+        return Err("Sentinel daemon closed the connection before replying.".to_owned());
+    }
+    let response = serde_json::from_slice(&line)
+        .map_err(|error| format!("Invalid response from Sentinel daemon: {error}"))?;
+    match response {
+        IpcResponse::Error { message } => Err(message),
+        reply => Ok(reply),
+    }
+}
+
+#[cfg(windows)]
+async fn connect() -> io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+    use tokio::net::windows::named_pipe::ClientOptions;
+
+    const ERROR_PIPE_BUSY: i32 = 231;
+    loop {
+        match ClientOptions::new().open(r"\\.\pipe\sentinel-agent") {
+            Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            result => return result,
+        }
+    }
+}
+
+#[cfg(unix)]
+async fn connect() -> io::Result<tokio::net::UnixStream> {
+    tokio::net::UnixStream::connect("/tmp/sentinel-agent.sock").await
+}

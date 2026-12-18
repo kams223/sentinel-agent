@@ -1,0 +1,124 @@
+mod ipc_client;
+
+use sentinel_core::ipc::{DaemonMode, IpcRequest, IpcResponse};
+use serde_json::Value;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{AppHandle, Manager, State, WindowEvent};
+
+struct TrayStatus(MenuItem<tauri::Wry>);
+
+#[tauri::command]
+async fn get_daemon_status(tray: State<'_, TrayStatus>) -> Result<Value, String> {
+    let result = ipc_client::send(IpcRequest::Ping).await;
+    let (label, response) = match result {
+        Ok(
+            reply @ IpcResponse::Pong {
+                mode: DaemonMode::ActiveDefense,
+                ..
+            },
+        ) => ("Status: Protected", Ok(reply)),
+        Ok(
+            reply @ IpcResponse::Pong {
+                mode: DaemonMode::AuditOnly,
+                ..
+            },
+        ) => ("Status: Audit only", Ok(reply)),
+        Ok(_) => (
+            "Status: Unavailable",
+            Err("Sentinel daemon sent an unexpected status response.".into()),
+        ),
+        Err(error) => ("Status: Offline", Err(error)),
+    };
+    if let Err(error) = tray.0.set_text(label) {
+        eprintln!("Could not update Sentinel tray status: {error}");
+    }
+    response.and_then(to_json)
+}
+
+#[tauri::command]
+async fn fetch_recent_alerts(limit: usize) -> Result<Value, String> {
+    ipc_client::send(IpcRequest::GetRecentAlerts { limit })
+        .await
+        .and_then(to_json)
+}
+
+#[tauri::command]
+async fn resume_suspended_process(pid: u32) -> Result<Value, String> {
+    ipc_client::send(IpcRequest::ResumePid { pid })
+        .await
+        .and_then(to_json)
+}
+
+#[tauri::command]
+async fn kill_suspended_process(pid: u32) -> Result<Value, String> {
+    ipc_client::send(IpcRequest::KillPid { pid })
+        .await
+        .and_then(to_json)
+}
+
+fn to_json(response: IpcResponse) -> Result<Value, String> {
+    serde_json::to_value(response).map_err(|error| error.to_string())
+}
+
+fn toggle_window(app: &AppHandle) -> tauri::Result<()> {
+    if let Some(window) = app.get_webview_window("main") {
+        if window.is_visible()? {
+            window.hide()?;
+        } else {
+            window.show()?;
+            window.unminimize()?;
+            window.set_focus()?;
+        }
+    }
+    Ok(())
+}
+
+pub fn run() -> tauri::Result<()> {
+    tauri::Builder::default()
+        .setup(|app| {
+            let toggle =
+                MenuItem::with_id(app, "toggle", "Show/Hide Sentinel", true, None::<&str>)?;
+            let status =
+                MenuItem::with_id(app, "status", "Status: Connecting", false, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&toggle, &status, &quit])?;
+            let icon = app.default_window_icon().cloned().ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "Sentinel tray icon is missing",
+                )
+            })?;
+
+            TrayIconBuilder::with_id("sentinel")
+                .icon(icon)
+                .tooltip("Sentinel")
+                .menu(&menu)
+                .on_menu_event(|app, event| match event.id().as_ref() {
+                    "toggle" => {
+                        if let Err(error) = toggle_window(app) {
+                            eprintln!("Could not toggle Sentinel window: {error}");
+                        }
+                    }
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .build(app)?;
+            app.manage(TrayStatus(status));
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.hide().is_ok() {
+                    api.prevent_close();
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_daemon_status,
+            fetch_recent_alerts,
+            resume_suspended_process,
+            kill_suspended_process
+        ])
+        .run(tauri::generate_context!())
+}

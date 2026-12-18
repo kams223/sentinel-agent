@@ -1,0 +1,6 @@
+{
+  "identifier": "main",
+  "description": "Allows dragging the undecorated companion window.",
+  "windows": ["main"],
+  "permissions": ["core:window:allow-start-dragging"]
+}

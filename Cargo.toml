@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["apps/sentinel-ui/src-tauri"]
 members = [
     "crates/sentinel-core",
     "crates/sentinel-canary",
