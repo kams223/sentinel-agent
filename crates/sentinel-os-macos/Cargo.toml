@@ -1,0 +1,4 @@
+[package]
+name = "sentinel-os-macos"
+version.workspace = true
+edition.workspace = true

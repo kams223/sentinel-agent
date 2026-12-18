@@ -1,0 +1,52 @@
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum ThreatSeverity {
+    Info,
+    Low,
+    High,
+    Critical,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProcessContext {
+    pub pid: u32,
+    pub ppid: Option<u32>,
+    pub name: String,
+    pub cmdline: Vec<String>,
+    pub exe_path: Option<PathBuf>,
+    pub is_signed: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum SecurityEvent {
+    ProcessSpawned {
+        process: ProcessContext,
+    },
+    CanaryTriggered {
+        process: ProcessContext,
+        path: PathBuf,
+    },
+    SuspiciousEgress {
+        process: ProcessContext,
+        destination: SocketAddr,
+    },
+    RapidEnumerationBurst {
+        process: ProcessContext,
+        entry_count: u64,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Alert {
+    pub id: String,
+    pub timestamp: SystemTime,
+    pub severity: ThreatSeverity,
+    pub title: String,
+    pub event: SecurityEvent,
+    pub action_taken: Option<String>,
+}

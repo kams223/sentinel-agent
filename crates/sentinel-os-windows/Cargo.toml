@@ -1,0 +1,4 @@
+[package]
+name = "sentinel-os-windows"
+version.workspace = true
+edition.workspace = true

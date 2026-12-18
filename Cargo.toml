@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/sentinel-core",
+    "crates/sentinel-canary",
+    "crates/sentinel-os-linux",
+    "crates/sentinel-os-macos",
+    "crates/sentinel-os-windows",
+    "crates/sentinel-store",
+    "crates/sentinel-brain",
+    "crates/sentinel-daemon",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+anyhow = "1"
+async-trait = "0.1"
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["sync"] }
