@@ -1,15 +1,16 @@
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
 use clap::Parser;
 use sentinel_brain::{BrainConfig, ForensicAnalyzer};
 use sentinel_canary::CanaryManager;
-use sentinel_core::{evaluate_event, Alert, SecurityEvent, ThreatSeverity};
+use sentinel_core::{evaluate_event, Alert, SecurityEvent, TelemetryProvider, ThreatSeverity};
 use sentinel_daemon::ipc::{IpcServer, ManagedProcesses, DEFAULT_ENDPOINT};
 use sentinel_store::{sanitize_alert, AlertStore};
+use sentinel_telemetry::{ProcessTelemetryMonitor, DEFAULT_POLL_INTERVAL};
 use serde::Serialize;
 use tokio::{signal, sync::mpsc, task};
 use uuid::Uuid;
@@ -48,6 +49,10 @@ struct Args {
 
     #[arg(long, default_value = "sentinel.db")]
     db_path: PathBuf,
+
+    /// Interval between process snapshots in milliseconds.
+    #[arg(long, default_value_t = DEFAULT_POLL_INTERVAL.as_millis() as u64, value_parser = clap::value_parser!(u64).range(1..))]
+    process_poll_ms: u64,
 }
 
 #[tokio::main]
@@ -85,11 +90,16 @@ async fn main() -> Result<()> {
         .context("could not deploy canaries")?;
     let (tx, rx) = mpsc::channel(128);
     let _watcher = canaries
-        .watch(tx)
+        .watch(tx.clone())
         .context("could not start canary watcher")?;
+    let monitor = ProcessTelemetryMonitor {
+        poll_interval: Duration::from_millis(args.process_poll_ms),
+        ..ProcessTelemetryMonitor::default()
+    };
     tokio::select! {
         result = signal::ctrl_c() => result.context("could not listen for Ctrl+C"),
         result = ipc.run() => result.context("local IPC server failed"),
+        result = monitor.start_stream(tx) => result.context("process telemetry monitor failed"),
         result = run_telemetry(rx, store, analyzer, processes, audit_only) => result,
     }
 }

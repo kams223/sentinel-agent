@@ -8,6 +8,7 @@ members = [
     "crates/sentinel-os-windows",
     "crates/sentinel-store",
     "crates/sentinel-brain",
+    "crates/sentinel-telemetry",
     "crates/sentinel-daemon",
 ]
 
