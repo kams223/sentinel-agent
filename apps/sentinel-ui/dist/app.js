@@ -169,7 +169,10 @@ function alertCard({ alert, triage_report }, eligible) {
   card.dataset.severity = severities.has(severity) ? severity : "info";
 
   const meta = node("div", "alert-meta");
-  meta.append(node("span", "severity", card.dataset.severity.toUpperCase()), eventTime(alert.timestamp));
+  const identity = node("div", "alert-identity");
+  identity.append(node("span", "severity", card.dataset.severity.toUpperCase()));
+  if (Number.isInteger(pid)) identity.append(node("span", "alert-pid", "PID " + pid));
+  meta.append(identity, eventTime(alert.timestamp));
   card.append(meta, node("h3", "alert-title", alert.title));
   const context = contextFor(alert.event, process);
   if (context) card.append(node("p", "alert-context", context));
