@@ -103,7 +103,10 @@ async fn parses_plain_and_fenced_reports_from_chat_completions() -> Result<()> {
 #[tokio::test]
 async fn stalled_server_returns_a_timeout_error() -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let analyzer = ForensicAnalyzer::with_timeout(config(&listener)?, Duration::from_millis(200))?;
+    let analyzer = ForensicAnalyzer::new(BrainConfig {
+        timeout: Duration::from_millis(200),
+        ..config(&listener)?
+    })?;
     let server = tokio::spawn(async move {
         let _connection = listener.accept().await?;
         std::future::pending::<Result<()>>().await

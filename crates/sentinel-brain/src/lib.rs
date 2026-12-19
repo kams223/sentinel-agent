@@ -23,6 +23,7 @@ pub struct BrainConfig {
     pub api_key: String,
     pub model: String,
     pub enabled: bool,
+    pub timeout: Duration,
 }
 
 impl Default for BrainConfig {
@@ -32,6 +33,7 @@ impl Default for BrainConfig {
             api_key: String::new(),
             model: "qwen2.5-coder:7b".into(),
             enabled: true,
+            timeout: Duration::from_secs(300),
         }
     }
 }
@@ -49,11 +51,21 @@ impl BrainConfig {
             _ => bail!("LLM_ENABLED must be true, false, 1, or 0"),
         };
 
+        let timeout_secs: u64 = env_or("LLM_TIMEOUT_SECS", defaults.timeout.as_secs().to_string())?
+            .trim()
+            .parse()
+            .context("LLM_TIMEOUT_SECS must be a positive integer")?;
+        ensure!(
+            timeout_secs > 0,
+            "LLM_TIMEOUT_SECS must be a positive integer"
+        );
+
         Ok(Self {
             base_url: env_or("LLM_BASE_URL", defaults.base_url)?,
             api_key: env_or("LLM_API_KEY", defaults.api_key)?,
             model: env_or("LLM_MODEL", defaults.model)?,
             enabled,
+            timeout: Duration::from_secs(timeout_secs),
         })
     }
 }
@@ -74,7 +86,8 @@ pub struct ForensicAnalyzer {
 
 impl ForensicAnalyzer {
     pub fn new(config: BrainConfig) -> Result<Self> {
-        Self::with_timeout(config, Duration::from_secs(60))
+        let timeout = config.timeout;
+        Self::with_timeout(config, timeout)
     }
 
     fn with_timeout(config: BrainConfig, timeout: Duration) -> Result<Self> {
