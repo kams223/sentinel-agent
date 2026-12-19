@@ -1,4 +1,5 @@
 use std::collections::{hash_map::Entry, HashMap, VecDeque};
+use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use crate::{ProcessContext, SecurityEvent, ThreatSeverity};
@@ -118,13 +119,73 @@ fn matches_binary(name: &str, candidates: &[&str]) -> bool {
         .any(|candidate| name.eq_ignore_ascii_case(candidate))
 }
 
+const C2_PORTS: &[u16] = &[4444, 1337, 5555, 6666, 6667, 9001, 31337];
+const COMMON_PORTS: &[u16] = &[80, 443, 53, 123];
+const EGRESS_SHELLS: &[&str] = &[
+    "powershell",
+    "pwsh",
+    "cmd",
+    "wscript",
+    "mshta",
+    "certutil",
+    "python",
+    "python3",
+    "bash",
+    "sh",
+    "curl",
+    "wget",
+];
+
+pub fn evaluate_egress(
+    pid: u32,
+    process_name: &str,
+    remote_ip: &str,
+    remote_port: u16,
+) -> Option<(ThreatSeverity, String)> {
+    let ip = remote_ip.parse::<IpAddr>().ok()?.to_canonical();
+    if remote_port == 0 || ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
+        return None;
+    }
+    let local = match ip {
+        IpAddr::V4(ip) => ip.is_private() || ip.is_link_local() || ip.is_broadcast(),
+        IpAddr::V6(ip) => ip.is_unique_local() || ip.is_unicast_link_local(),
+    };
+    if local {
+        return None;
+    }
+
+    let endpoint = SocketAddr::new(ip, remote_port);
+    if C2_PORTS.contains(&remote_port) {
+        Some((
+            ThreatSeverity::Critical,
+            format!("PID {pid} ({process_name}) connected to {endpoint}, a port commonly used for command and control"),
+        ))
+    } else if !COMMON_PORTS.contains(&remote_port) && matches_binary(process_name, EGRESS_SHELLS) {
+        Some((
+            ThreatSeverity::High,
+            format!(
+                "PID {pid} ({process_name}) opened a connection to {endpoint} on an unusual port"
+            ),
+        ))
+    } else {
+        None
+    }
+}
+
 pub fn evaluate_event(event: &SecurityEvent) -> Option<ThreatSeverity> {
     match event {
         SecurityEvent::CanaryTriggered { .. } | SecurityEvent::RapidEnumerationBurst { .. } => {
             Some(ThreatSeverity::Critical)
         }
         SecurityEvent::SuspiciousExecutionChain { .. } => Some(ThreatSeverity::High),
-        SecurityEvent::ProcessSpawned { .. } | SecurityEvent::SuspiciousEgress { .. } => None,
+        SecurityEvent::SuspiciousEgress { destination, .. } => {
+            Some(if C2_PORTS.contains(&destination.port()) {
+                ThreatSeverity::Critical
+            } else {
+                ThreatSeverity::High
+            })
+        }
+        SecurityEvent::ProcessSpawned { .. } => None,
     }
 }
 

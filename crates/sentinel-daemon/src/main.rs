@@ -10,7 +10,7 @@ use sentinel_canary::CanaryManager;
 use sentinel_core::{evaluate_event, Alert, SecurityEvent, TelemetryProvider, ThreatSeverity};
 use sentinel_daemon::ipc::{IpcServer, ManagedProcesses, DEFAULT_ENDPOINT};
 use sentinel_store::{sanitize_alert, AlertStore};
-use sentinel_telemetry::{ProcessTelemetryMonitor, DEFAULT_POLL_INTERVAL};
+use sentinel_telemetry::{NetworkTelemetryMonitor, ProcessTelemetryMonitor, DEFAULT_POLL_INTERVAL};
 use serde::Serialize;
 use tokio::{signal, sync::mpsc, task};
 use uuid::Uuid;
@@ -97,6 +97,8 @@ async fn main() -> Result<()> {
         poll_interval: Duration::from_millis(args.process_poll_ms),
         ..ProcessTelemetryMonitor::default()
     };
+    let network_monitor = NetworkTelemetryMonitor;
+    let process_tx = tx.clone();
     if let Some(analyzer) = &analyzer {
         let analyzer = Arc::clone(analyzer);
         tokio::spawn(async move {
@@ -108,7 +110,8 @@ async fn main() -> Result<()> {
     tokio::select! {
         result = signal::ctrl_c() => result.context("could not listen for Ctrl+C"),
         result = ipc.run() => result.context("local IPC server failed"),
-        result = monitor.start_stream(tx) => result.context("process telemetry monitor failed"),
+        result = monitor.start_stream(process_tx) => result.context("process telemetry monitor failed"),
+        result = network_monitor.start_stream(tx) => result.context("network telemetry monitor failed"),
         result = run_telemetry(rx, store, analyzer, processes, audit_only) => result,
     }
 }
@@ -129,18 +132,23 @@ async fn run_telemetry(
 
         let (title, pid) = match &event {
             SecurityEvent::CanaryTriggered { process, .. } => (
-                "Canary triggered",
+                "Canary triggered".into(),
                 process.as_ref().map(|process| process.pid),
             ),
             SecurityEvent::RapidEnumerationBurst { process, .. } => {
-                ("Rapid enumeration burst", Some(process.pid))
+                ("Rapid enumeration burst".into(), Some(process.pid))
             }
             SecurityEvent::SuspiciousExecutionChain { child, .. } => {
-                ("Suspicious execution chain", Some(child.pid))
+                ("Suspicious execution chain".into(), Some(child.pid))
             }
-            SecurityEvent::ProcessSpawned { .. } | SecurityEvent::SuspiciousEgress { .. } => {
-                continue
+            SecurityEvent::SuspiciousEgress {
+                process,
+                destination,
+            } => {
+                let title = format!("Suspicious outbound connection to {destination}");
+                (title, Some(process.pid))
             }
+            SecurityEvent::ProcessSpawned { .. } => continue,
         };
         let action_taken = match (audit_only, pid) {
             (true, _) => "audit_only".into(),
@@ -154,7 +162,7 @@ async fn run_telemetry(
             id: Uuid::new_v4().to_string(),
             timestamp: SystemTime::now(),
             severity,
-            title: title.into(),
+            title,
             event,
             action_taken: Some(action_taken),
         };

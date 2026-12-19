@@ -1,5 +1,66 @@
 use super::*;
 
+#[test]
+fn local_egress_is_excluded_even_on_c2_ports() {
+    for ip in [
+        "127.0.0.1",
+        "127.0.0.2",
+        "::1",
+        "::",
+        "0.0.0.0",
+        "10.20.30.40",
+        "192.168.5.7",
+        "172.16.0.1",
+        "172.31.255.255",
+        "::ffff:192.168.0.1",
+        "fe80::1",
+        "fd00::1",
+        "invalid IP",
+    ] {
+        assert!(
+            evaluate_egress(2, "powershell.exe", ip, 4444).is_none(),
+            "{ip}"
+        );
+    }
+}
+
+#[test]
+fn external_c2_port_is_critical_for_any_process() {
+    let result = evaluate_egress(2, "example", "198.51.100.10", 4444);
+    assert!(matches!(result, Some((ThreatSeverity::Critical, reason)) if reason.contains("4444")));
+    for ip in ["172.15.0.1", "172.32.0.1"] {
+        assert!(matches!(
+            evaluate_egress(2, "example", ip, 4444),
+            Some((ThreatSeverity::Critical, _))
+        ));
+    }
+    let event = SecurityEvent::SuspiciousEgress {
+        process: process(2, None, "example"),
+        destination: "198.51.100.10:4444".parse().unwrap(),
+    };
+    assert!(matches!(
+        evaluate_event(&event),
+        Some(ThreatSeverity::Critical)
+    ));
+}
+
+#[test]
+fn scripting_egress_on_unusual_port_is_high() {
+    assert!(matches!(
+        evaluate_egress(2, "PoWeRsHeLl.ExE", "2001:db8::1", 8443),
+        Some((ThreatSeverity::High, reason)) if reason.contains("8443")
+    ));
+    for port in [80, 443, 53, 123] {
+        assert!(evaluate_egress(2, "powershell.exe", "198.51.100.10", port).is_none());
+    }
+    assert!(evaluate_egress(2, "example", "198.51.100.10", 8443).is_none());
+    let event = SecurityEvent::SuspiciousEgress {
+        process: process(2, None, "powershell.exe"),
+        destination: "[2001:db8::1]:8443".parse().unwrap(),
+    };
+    assert!(matches!(evaluate_event(&event), Some(ThreatSeverity::High)));
+}
+
 fn process(pid: u32, ppid: Option<u32>, name: &str) -> ProcessContext {
     ProcessContext {
         pid,

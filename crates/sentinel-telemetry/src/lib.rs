@@ -1,12 +1,16 @@
 //! Polls the operating system's process table for behavioral telemetry.
 
+mod network;
+
+pub use network::NetworkTelemetryMonitor;
+
 use std::collections::HashMap;
 use std::time::Duration;
 
 use anyhow::{ensure, Context, Result};
 use async_trait::async_trait;
 use sentinel_core::{BehaviorAnalyzer, ProcessContext, SecurityEvent, TelemetryProvider};
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+use sysinfo::{Pid, Process, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tokio::sync::mpsc::Sender;
 use tokio::task;
 use tokio::time::{self, MissedTickBehavior};
@@ -73,10 +77,7 @@ impl ProcessSnapshot {
         self.system.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
-            ProcessRefreshKind::nothing()
-                .without_tasks()
-                .with_cmd(UpdateKind::OnlyIfNotSet)
-                .with_exe(UpdateKind::OnlyIfNotSet),
+            process_refresh_kind(),
         );
         let processes = self.system.processes();
         let current = processes
@@ -98,18 +99,7 @@ impl ProcessSnapshot {
                 .and_then(|pid| processes.get(&pid))
                 .filter(|parent| parent.start_time() <= process.start_time())
                 .map(|parent| parent.name().to_string_lossy());
-            let context = ProcessContext {
-                pid: pid.as_u32(),
-                ppid: parent.map(Pid::as_u32),
-                name: process.name().to_string_lossy().into_owned(),
-                cmdline: process
-                    .cmd()
-                    .iter()
-                    .map(|arg| arg.to_string_lossy().into_owned())
-                    .collect(),
-                exe_path: process.exe().map(ToOwned::to_owned),
-                is_signed: Some(false),
-            };
+            let context = process_context(process);
             events.extend(
                 self.analyzer
                     .inspect_process(&context, parent_name.as_deref()),
@@ -119,5 +109,27 @@ impl ProcessSnapshot {
             }
         }
         events
+    }
+}
+
+fn process_refresh_kind() -> ProcessRefreshKind {
+    ProcessRefreshKind::nothing()
+        .without_tasks()
+        .with_cmd(UpdateKind::OnlyIfNotSet)
+        .with_exe(UpdateKind::OnlyIfNotSet)
+}
+
+fn process_context(process: &Process) -> ProcessContext {
+    ProcessContext {
+        pid: process.pid().as_u32(),
+        ppid: process.parent().map(Pid::as_u32).filter(|&pid| pid != 0),
+        name: process.name().to_string_lossy().into_owned(),
+        cmdline: process
+            .cmd()
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect(),
+        exe_path: process.exe().map(ToOwned::to_owned),
+        is_signed: Some(false),
     }
 }

@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 anyhow.workspace = true
 async-trait.workspace = true
+netstat2 = "0.11"
 sentinel-core = { path = "../sentinel-core" }
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 tokio = { workspace = true, features = ["macros", "rt", "time"] }
