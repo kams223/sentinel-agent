@@ -25,11 +25,32 @@ pub struct AlertWithTriage {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+pub struct DaemonStats {
+    pub total_alerts: u64,
+    pub suspended_pids: Vec<u32>,
+    pub resumed_processes: u64,
+    pub terminated_processes: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum IpcResponse {
-    Pong { status: String, mode: DaemonMode },
-    RecentAlerts { alerts: Vec<AlertWithTriage> },
-    ProcessResumed { pid: u32 },
-    ProcessKilled { pid: u32 },
-    Error { message: String },
+    Pong {
+        status: String,
+        mode: DaemonMode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stats: Option<DaemonStats>,
+    },
+    RecentAlerts {
+        alerts: Vec<AlertWithTriage>,
+    },
+    ProcessResumed {
+        pid: u32,
+    },
+    ProcessKilled {
+        pid: u32,
+    },
+    Error {
+        message: String,
+    },
 }

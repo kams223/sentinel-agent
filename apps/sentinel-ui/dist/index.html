@@ -4,20 +4,46 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Sentinel</title>
-    <link rel="stylesheet" href="sentinel.css">
-    <script src="sentinel.js" defer></script>
+    <link rel="stylesheet" href="styles.css">
+    <script src="app.js" defer></script>
   </head>
   <body>
-    <main class="companion">
-      <header data-tauri-drag-region>
-        <h1 data-tauri-drag-region>Sentinel</h1>
-      </header>
-      <section class="status-card" data-tone="pending" aria-label="Daemon status">
-        <div class="status-copy" role="status" aria-live="polite">
-          <h2 id="status">Connecting…</h2>
-          <p id="detail">Checking the local daemon.</p>
+    <main class="companion" data-mode="connecting">
+      <header class="titlebar" data-tauri-drag-region>
+        <div class="brand" data-tauri-drag-region>
+          <span class="status-orb" aria-hidden="true"></span>
+          <h1 data-tauri-drag-region>Sentinel</h1>
         </div>
-        <button id="refresh" type="button">Refresh</button>
+        <span class="mode-badge" id="mode-badge" data-tauri-drag-region>Connecting</span>
+        <button class="tray-button" type="button" id="hide-window" aria-label="Minimize to tray" title="Minimize to tray">
+          <span aria-hidden="true"></span>
+        </button>
+      </header>
+      <section class="pulse" aria-labelledby="pulse-title">
+        <div class="pulse-copy" aria-live="polite">
+          <p class="section-label">Security pulse</p>
+          <h2 id="pulse-title">Connecting…</h2>
+          <p class="pulse-detail" id="pulse-detail">Checking the local daemon.</p>
+        </div>
+        <div class="orbit pulse-orbit" aria-hidden="true"><i></i><i></i><i></i><b></b></div>
+        <dl class="metrics" aria-label="Security telemetry">
+          <div><dt>Alerts captured</dt><dd id="total-alerts">—</dd></div>
+          <div><dt>Suspended</dt><dd id="suspended-count">—</dd></div>
+          <div><dt>Resolved</dt><dd id="resolved-count" title="Processes resumed or terminated since the daemon started">—</dd></div>
+        </dl>
+      </section>
+
+      <section class="timeline" aria-labelledby="timeline-title">
+        <div class="timeline-header">
+          <h2 id="timeline-title">Activity timeline</h2>
+          <span class="timeline-count" id="timeline-count"></span>
+        </div>
+        <p class="feed-notice" id="feed-notice" role="status" hidden></p>
+        <div class="empty" id="empty-state">
+          <div class="orbit empty-orbit" aria-hidden="true"><i></i><i></i><i></i><b></b></div>
+          <p id="empty-message">Waiting for activity…</p>
+        </div>
+        <ol class="alert-list" id="alert-list" hidden></ol>
       </section>
     </main>
   </body>

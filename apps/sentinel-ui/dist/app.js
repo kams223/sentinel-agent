@@ -1,0 +1,316 @@
+const panel = document.querySelector(".companion");
+const list = document.querySelector("#alert-list");
+const empty = document.querySelector("#empty-state");
+const notice = document.querySelector("#feed-notice");
+const hideWindow = document.querySelector("#hide-window");
+const headings = {
+  badge: document.querySelector("#mode-badge"),
+  title: document.querySelector("#pulse-title"),
+  detail: document.querySelector("#pulse-detail"),
+  total: document.querySelector("#total-alerts"),
+  suspended: document.querySelector("#suspended-count"),
+  resolved: document.querySelector("#resolved-count"),
+  count: document.querySelector("#timeline-count"),
+  empty: document.querySelector("#empty-message"),
+};
+
+const modes = {
+  connecting: ["Connecting", "Connecting…", "Checking the local daemon."],
+  active_defense: ["Active Defense", "Active defense", "Monitoring processes and canary tripwires."],
+  audit_only: ["Audit Only", "Audit only", "Monitoring and recording threats without suspending processes."],
+  offline: ["Daemon Offline", "Daemon offline", "Waiting for the local daemon to respond."],
+};
+const severities = new Set(["critical", "high", "low", "info"]);
+const numberFormat = new Intl.NumberFormat();
+const dateFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const expanded = new Set();
+const busy = new Set();
+const resolved = new Map();
+const actionErrors = new Map();
+
+let mode = "connecting";
+let stats;
+let recent = [];
+let feedReady = false;
+let feedError = "";
+let windowError = "";
+let confirming;
+let polling = false;
+let lastFeed;
+
+function node(tag, className, text) {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (text !== undefined) element.textContent = text;
+  return element;
+}
+
+function invoke(command, args) {
+  const send = window.__TAURI__?.core?.invoke;
+  if (!send) return Promise.reject(new Error("Open Sentinel in the desktop app to connect."));
+  return send(command, args);
+}
+
+function message(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function formatCount(count) {
+  return Number.isFinite(count) ? numberFormat.format(count) : "—";
+}
+
+function renderPulse() {
+  const [badge, title, detail] = modes[mode];
+  panel.dataset.mode = mode;
+  headings.badge.textContent = badge;
+  headings.title.textContent = title;
+  headings.detail.textContent = detail;
+  headings.total.textContent = formatCount(stats?.total_alerts);
+  headings.suspended.textContent = formatCount(stats?.suspended_pids?.length);
+  const resumed = stats?.resumed_processes;
+  const terminated = stats?.terminated_processes;
+  headings.resolved.textContent = formatCount(Number.isFinite(resumed) && Number.isFinite(terminated) ? resumed + terminated : undefined);
+  headings.resolved.title = Number.isFinite(resumed) && Number.isFinite(terminated)
+    ? formatCount(resumed) + " resumed, " + formatCount(terminated) + " terminated since the daemon started"
+    : "Processes resumed or terminated since the daemon started";
+}
+
+function processFor(event) {
+  return event?.SuspiciousExecutionChain?.child ??
+    event?.RapidEnumerationBurst?.process ??
+    event?.CanaryTriggered?.process ??
+    event?.ProcessSpawned?.process ??
+    event?.SuspiciousEgress?.process;
+}
+
+function contextFor(event, process) {
+  const chain = event?.SuspiciousExecutionChain;
+  if (chain) return chain.parent_name + " → " + (process?.name || "Child process");
+  if (event?.RapidEnumerationBurst) {
+    return formatCount(event.RapidEnumerationBurst.entry_count) + " reconnaissance commands in 2 seconds";
+  }
+  const path = event?.CanaryTriggered?.path;
+  if (typeof path === "string") return path.split(/[\\/]/).pop();
+  return process?.name;
+}
+
+function eventTime(timestamp) {
+  const millis = Number(timestamp?.secs_since_epoch) * 1000 + Number(timestamp?.nanos_since_epoch ?? 0) / 1e6;
+  const time = node("time", "", "Time unavailable");
+  const date = new Date(millis);
+  if (Number.isFinite(date.getTime())) {
+    time.dateTime = date.toISOString();
+    time.textContent = dateFormat.format(date);
+  }
+  return time;
+}
+
+function detailLine(label, value) {
+  const paragraph = node("p");
+  paragraph.append(node("strong", "", label), document.createTextNode(" " + value));
+  return paragraph;
+}
+
+function triageDetails(id, report) {
+  if (!report) {
+    const pending = node("p", "triage triage-pending");
+    const dot = node("span", "pending-dot");
+    dot.setAttribute("aria-hidden", "true");
+    pending.append(dot, document.createTextNode("Analyzing threat telemetry..."));
+    return pending;
+  }
+  const details = node("details", "triage");
+  details.open = expanded.has(id);
+  details.addEventListener("toggle", () => {
+    if (details.open) expanded.add(id);
+    else expanded.delete(id);
+  });
+  const summary = node("summary", "", "AI Forensic Triage");
+  summary.dataset.focus = "triage";
+  const body = node("div", "triage-body");
+  const risk = node("div", "risk-row");
+  const gauge = node("meter");
+  gauge.min = 0;
+  gauge.max = 100;
+  gauge.value = report.risk_score;
+  gauge.setAttribute("aria-label", "Risk score");
+  risk.append(node("strong", "", "Risk"), gauge, node("span", "", report.risk_score + "/100"));
+  body.append(
+    risk,
+    detailLine("Attack pattern", report.attack_pattern),
+    node("p", "", report.plain_english_summary),
+    detailLine("Recommended action", report.recommended_action),
+  );
+  details.append(summary, body);
+  return details;
+}
+
+function eligibleAlerts() {
+  const eligible = new Map();
+  if (!feedReady || mode !== "active_defense") return eligible;
+  const suspended = new Set(stats?.suspended_pids ?? []);
+  for (const { alert } of recent) {
+    const pid = processFor(alert.event)?.pid;
+    if (suspended.has(pid) && !eligible.has(pid) && alert.action_taken === "suspended") {
+      eligible.set(pid, alert.id);
+    }
+  }
+  return eligible;
+}
+
+function alertCard({ alert, triage_report }, eligible) {
+  const { id } = alert;
+  const process = processFor(alert.event);
+  const pid = process?.pid;
+  const severity = String(alert.severity).toLowerCase();
+  const card = node("li", "alert-card");
+  card.dataset.alertId = id;
+  card.dataset.severity = severities.has(severity) ? severity : "info";
+
+  const meta = node("div", "alert-meta");
+  meta.append(node("span", "severity", card.dataset.severity.toUpperCase()), eventTime(alert.timestamp));
+  card.append(meta, node("h3", "alert-title", alert.title));
+  const context = contextFor(alert.event, process);
+  if (context) card.append(node("p", "alert-context", context));
+  card.append(triageDetails(id, triage_report));
+
+  const result = resolved.get(id);
+  const error = actionErrors.get(id);
+  const actionable = eligible.get(pid) === id && !result;
+  if (actionable || result || error) {
+    const area = node("div", "action-area");
+    if (result || error) {
+      const note = node("p", "action-note", result || error);
+      note.setAttribute("role", "status");
+      area.append(note);
+    }
+    if (actionable) renderActions(area, id, pid);
+    card.append(area);
+  }
+  return card;
+}
+
+function actionButton(label, key, danger, disabled, handler) {
+  const button = node("button", danger ? "danger" : "", label);
+  button.type = "button";
+  button.dataset.focus = key;
+  button.disabled = disabled;
+  button.addEventListener("click", handler);
+  return button;
+}
+
+function renderActions(area, id, pid) {
+  const actions = node("div", "actions");
+  const pending = busy.has(pid);
+  if (confirming === id) {
+    area.append(node("p", "action-note", "Terminate PID " + pid + "? The process will exit immediately."));
+    actions.append(
+      actionButton("Cancel", "cancel", false, pending, () => {
+        confirming = undefined;
+        renderFeed(id, "terminate");
+      }),
+      actionButton("Confirm termination", "confirm", true, pending, () => runAction(id, pid, true)),
+    );
+  } else {
+    area.append(node("p", "action-note", "PID " + pid + " suspended"));
+    actions.append(
+      actionButton("Resume Process", "resume", false, pending, () => runAction(id, pid, false)),
+      actionButton("Terminate Threat", "terminate", true, pending, () => {
+        confirming = id;
+        actionErrors.delete(id);
+        renderFeed(id, "cancel");
+      }),
+    );
+  }
+  area.append(actions);
+}
+
+function renderFeed(focusId, focusKey) {
+  const eligible = eligibleAlerts();
+  if (confirming && !Array.from(eligible.values()).includes(confirming)) confirming = undefined;
+  const signature = JSON.stringify([recent, Array.from(eligible), confirming, Array.from(busy), Array.from(resolved), Array.from(actionErrors)]);
+  if (signature !== lastFeed) {
+    const focused = document.activeElement;
+    focusId ??= focused?.closest("[data-alert-id]")?.dataset.alertId;
+    focusKey ??= focused?.dataset.focus;
+    list.replaceChildren(...recent.map(entry => alertCard(entry, eligible)));
+    if (focusId && focusKey) {
+      const card = Array.from(list.children).find(child => child.dataset.alertId === focusId);
+      Array.from(card?.querySelectorAll("[data-focus]") ?? [])
+        .find(element => element.dataset.focus === focusKey)?.focus({ preventScroll: true });
+    }
+    lastFeed = signature;
+  }
+  list.hidden = recent.length === 0;
+  empty.hidden = recent.length !== 0;
+  headings.count.textContent = recent.length ? formatCount(recent.length) + " recent" : "";
+  headings.empty.textContent = mode === "offline"
+    ? "Activity will appear when the daemon reconnects."
+    : feedReady ? "All quiet — monitoring processes & canary tripwires" : "Waiting for activity…";
+  notice.textContent = windowError || feedError;
+  notice.hidden = !notice.textContent;
+}
+
+async function runAction(id, pid, terminate) {
+  if (busy.has(pid) || eligibleAlerts().get(pid) !== id || resolved.has(id) ||
+      (terminate && confirming !== id)) return;
+  busy.add(pid);
+  actionErrors.delete(id);
+  renderFeed();
+  try {
+    await invoke(terminate ? "kill_suspended_process" : "resume_suspended_process", { pid });
+    resolved.set(id, terminate ? "PID " + pid + " terminated." : "PID " + pid + " resumed.");
+    if (confirming === id) confirming = undefined;
+  } catch (error) {
+    actionErrors.set(id, message(error));
+    if (confirming === id) confirming = undefined;
+  } finally {
+    busy.delete(pid);
+    renderFeed();
+    void refresh();
+  }
+}
+
+async function refresh() {
+  if (polling) return;
+  polling = true;
+  try {
+    const [status, feed] = await Promise.allSettled([
+      invoke("get_daemon_status"),
+      invoke("fetch_recent_alerts", { limit: 20 }),
+    ]);
+    const statusLive = status.status === "fulfilled" &&
+      (status.value?.mode === "active_defense" || status.value?.mode === "audit_only");
+    mode = statusLive ? status.value.mode : "offline";
+    stats = statusLive ? status.value.stats : undefined;
+    feedReady = feed.status === "fulfilled" && Array.isArray(feed.value?.alerts);
+    if (feedReady) {
+      recent = feed.value.alerts;
+      const ids = new Set(recent.map(({ alert }) => alert.id));
+      for (const id of expanded) if (!ids.has(id)) expanded.delete(id);
+      for (const id of resolved.keys()) if (!ids.has(id)) resolved.delete(id);
+      for (const id of actionErrors.keys()) if (!ids.has(id)) actionErrors.delete(id);
+    }
+    feedError = !statusLive
+      ? recent.length ? "Daemon offline. Showing the last received alerts." : ""
+      : feedReady ? "" : "Recent alerts are temporarily unavailable.";
+    renderPulse();
+    renderFeed();
+  } finally {
+    polling = false;
+  }
+}
+
+hideWindow.addEventListener("click", async () => {
+  try {
+    await window.__TAURI__.window.getCurrentWindow().hide();
+    windowError = "";
+  } catch (error) {
+    windowError = "Could not minimize to the tray. " + message(error);
+  }
+  renderFeed();
+});
+
+window.addEventListener("focus", refresh);
+window.setInterval(refresh, 2000);
+void refresh();

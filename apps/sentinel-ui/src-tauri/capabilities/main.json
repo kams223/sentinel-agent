@@ -1,6 +1,6 @@
 {
   "identifier": "main",
-  "description": "Allows dragging the undecorated companion window.",
+  "description": "Allows dragging the companion window and hiding it to the tray.",
   "windows": ["main"],
-  "permissions": ["core:window:allow-start-dragging"]
+  "permissions": ["core:window:allow-start-dragging", "core:window:allow-hide"]
 }

@@ -77,8 +77,10 @@ async fn local_client_queries_alerts_and_controls_only_managed_pids() -> Result<
     let processes = Arc::new(ManagedProcesses::new(Box::new(TestController(Arc::clone(
         &calls,
     )))));
-    let pid = 1234 + u32::from(std::process::id() == 1234);
-    let kill_pid = pid + 2;
+    let (pid, kill_pid) = match std::process::id() {
+        1234 | 1235 => (1236, 1237),
+        _ => (1234, 1235),
+    };
     processes.suspend(pid)?;
     processes.suspend(pid)?;
     processes.suspend(kill_pid)?;
@@ -93,7 +95,17 @@ async fn local_client_queries_alerts_and_controls_only_managed_pids() -> Result<
     let pong = exchange(&mut client, json!({"cmd":"ping"})).await?;
     assert_eq!(
         pong,
-        json!({"type":"pong","status":"running","mode":"active_defense"})
+        json!({
+            "type": "pong",
+            "status": "running",
+            "mode": "active_defense",
+            "stats": {
+                "total_alerts": 1,
+                "suspended_pids": [pid, kill_pid],
+                "resumed_processes": 0,
+                "terminated_processes": 0,
+            }
+        })
     );
 
     let recent = exchange(&mut client, json!({"cmd":"get_recent_alerts","limit":20})).await?;
@@ -107,6 +119,16 @@ async fn local_client_queries_alerts_and_controls_only_managed_pids() -> Result<
     assert_eq!(resumed, json!({"type":"process_resumed","pid":pid}));
     let killed = exchange(&mut client, json!({"cmd":"kill_pid","pid":kill_pid})).await?;
     assert_eq!(killed, json!({"type":"process_killed","pid":kill_pid}));
+    let after_actions = exchange(&mut client, json!({"cmd":"ping"})).await?;
+    assert_eq!(
+        after_actions["stats"],
+        json!({
+            "total_alerts": 1,
+            "suspended_pids": [],
+            "resumed_processes": 1,
+            "terminated_processes": 1,
+        })
+    );
     assert_eq!(
         *calls.lock().unwrap(),
         [

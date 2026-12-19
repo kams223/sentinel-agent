@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, ensure, Result};
 use futures_util::{SinkExt, StreamExt};
-use sentinel_core::ipc::{DaemonMode, IpcRequest, IpcResponse};
+use sentinel_core::ipc::{DaemonMode, DaemonStats, IpcRequest, IpcResponse};
 use sentinel_core::ProcessController;
 use sentinel_store::AlertStore;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -17,14 +17,21 @@ pub const DEFAULT_ENDPOINT: &str = "/tmp/sentinel-agent.sock";
 
 pub struct ManagedProcesses {
     controller: Box<dyn ProcessController>,
-    suspended: Mutex<HashSet<u32>>,
+    state: Mutex<ProcessState>,
+}
+
+#[derive(Default)]
+struct ProcessState {
+    suspended: HashSet<u32>,
+    resumed: u64,
+    terminated: u64,
 }
 
 impl ManagedProcesses {
     pub fn new(controller: Box<dyn ProcessController>) -> Self {
         Self {
             controller,
-            suspended: Mutex::new(HashSet::new()),
+            state: Mutex::new(ProcessState::default()),
         }
     }
 
@@ -33,33 +40,50 @@ impl ManagedProcesses {
             pid != 0 && pid != std::process::id(),
             "invalid suspension target"
         );
-        let mut suspended = self
-            .suspended
+        let mut state = self
+            .state
             .lock()
             .map_err(|_| anyhow!("process state unavailable"))?;
-        if !suspended.contains(&pid) {
+        if !state.suspended.contains(&pid) {
             self.controller.suspend_process(pid)?;
-            suspended.insert(pid);
+            state.suspended.insert(pid);
         }
         Ok(())
     }
 
     fn release(&self, pid: u32, kill: bool) -> Result<()> {
-        let mut suspended = self
-            .suspended
+        let mut state = self
+            .state
             .lock()
             .map_err(|_| anyhow!("process state unavailable"))?;
         ensure!(
-            suspended.contains(&pid),
+            state.suspended.contains(&pid),
             "PID {pid} is not suspended by Sentinel"
         );
         if kill {
             self.controller.kill_process(pid)?;
+            state.terminated += 1;
         } else {
             self.controller.resume_process(pid)?;
+            state.resumed += 1;
         }
-        suspended.remove(&pid);
+        state.suspended.remove(&pid);
         Ok(())
+    }
+
+    fn stats(&self, total_alerts: u64) -> Result<DaemonStats> {
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| anyhow!("process state unavailable"))?;
+        let mut suspended_pids: Vec<_> = state.suspended.iter().copied().collect();
+        suspended_pids.sort_unstable();
+        Ok(DaemonStats {
+            total_alerts,
+            suspended_pids,
+            resumed_processes: state.resumed,
+            terminated_processes: state.terminated,
+        })
     }
 }
 
@@ -134,14 +158,21 @@ async fn serve_client(
 
 async fn dispatch(request: IpcRequest, state: &State) -> Result<IpcResponse> {
     match request {
-        IpcRequest::Ping => Ok(IpcResponse::Pong {
-            status: "running".into(),
-            mode: if state.audit_only {
-                DaemonMode::AuditOnly
-            } else {
-                DaemonMode::ActiveDefense
-            },
-        }),
+        IpcRequest::Ping => {
+            let store = Arc::clone(&state.store);
+            let processes = Arc::clone(&state.processes);
+            let stats =
+                task::spawn_blocking(move || processes.stats(store.count_alerts()?)).await??;
+            Ok(IpcResponse::Pong {
+                status: "running".into(),
+                mode: if state.audit_only {
+                    DaemonMode::AuditOnly
+                } else {
+                    DaemonMode::ActiveDefense
+                },
+                stats: Some(stats),
+            })
+        }
         IpcRequest::GetRecentAlerts { limit } => {
             ensure!(limit <= 1000, "limit must be at most 1000");
             let store = Arc::clone(&state.store);

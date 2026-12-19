@@ -87,6 +87,16 @@ impl AlertStore {
         Ok(alerts)
     }
 
+    pub fn count_alerts(&self) -> Result<u64> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| anyhow!("alert database lock poisoned"))?;
+        let count: i64 =
+            connection.query_row("SELECT COUNT(*) FROM alerts", [], |row| row.get(0))?;
+        Ok(u64::try_from(count)?)
+    }
+
     pub fn save_triage_report(&self, alert_id: &str, report: &TriageReport) -> Result<()> {
         let payload = serde_json::to_string(report)?;
         let connection = self
