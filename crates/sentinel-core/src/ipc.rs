@@ -2,11 +2,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Alert, TriageReport};
 
+pub const MAX_CHAT_QUESTION_BYTES: usize = 1000;
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum IpcRequest {
     Ping,
     GetRecentAlerts { limit: usize },
+    AskSentinel { question: String },
     ResumePid { pid: u32 },
     KillPid { pid: u32 },
 }
@@ -49,6 +52,9 @@ pub enum IpcResponse {
     },
     ProcessKilled {
         pid: u32,
+    },
+    ChatReply {
+        answer: String,
     },
     Error {
         message: String,

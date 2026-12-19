@@ -84,7 +84,7 @@ async fn local_client_queries_alerts_and_controls_only_managed_pids() -> Result<
     processes.suspend(pid)?;
     processes.suspend(pid)?;
     processes.suspend(kill_pid)?;
-    let server = IpcServer::bind(endpoint, Arc::new(store), processes, false).await?;
+    let server = IpcServer::bind(endpoint, Arc::new(store), processes, false, None).await?;
     let server = tokio::spawn(server.run());
     #[cfg(unix)]
     let stream = tokio::net::UnixStream::connect(endpoint).await?;
@@ -109,6 +109,15 @@ async fn local_client_queries_alerts_and_controls_only_managed_pids() -> Result<
     );
 
     let recent = exchange(&mut client, json!({"cmd":"get_recent_alerts","limit":20})).await?;
+    let chat = exchange(
+        &mut client,
+        json!({"cmd":"ask_sentinel","question":"What just triggered?"}),
+    )
+    .await?;
+    assert_eq!(
+        chat,
+        json!({"type":"error","message":"Ask Sentinel is disabled"})
+    );
     assert_eq!(recent["type"], "recent_alerts");
     assert_eq!(recent["alerts"][0]["alert"]["id"], "alert-1");
     assert_eq!(recent["alerts"][0]["triage_report"]["risk_score"], 80);

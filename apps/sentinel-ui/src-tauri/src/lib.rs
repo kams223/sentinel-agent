@@ -1,6 +1,6 @@
 mod ipc_client;
 
-use sentinel_core::ipc::{DaemonMode, IpcRequest, IpcResponse};
+use sentinel_core::ipc::{DaemonMode, IpcRequest, IpcResponse, MAX_CHAT_QUESTION_BYTES};
 use serde_json::Value;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
@@ -48,6 +48,24 @@ async fn resume_suspended_process(pid: u32) -> Result<Value, String> {
     ipc_client::send(IpcRequest::ResumePid { pid })
         .await
         .and_then(to_json)
+}
+
+#[tauri::command]
+async fn ask_sentinel(question: String) -> Result<Value, String> {
+    let question = question.trim();
+    if question.is_empty()
+        || question.len() > MAX_CHAT_QUESTION_BYTES
+        || question.chars().any(char::is_control)
+    {
+        return Err(format!(
+            "Enter a question of up to {MAX_CHAT_QUESTION_BYTES} bytes on one line."
+        ));
+    }
+    ipc_client::send(IpcRequest::AskSentinel {
+        question: question.to_owned(),
+    })
+    .await
+    .and_then(to_json)
 }
 
 #[tauri::command]
@@ -117,6 +135,7 @@ pub fn run() -> tauri::Result<()> {
         .invoke_handler(tauri::generate_handler![
             get_daemon_status,
             fetch_recent_alerts,
+            ask_sentinel,
             resume_suspended_process,
             kill_suspended_process
         ])

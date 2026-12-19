@@ -80,6 +80,7 @@ async fn main() -> Result<()> {
         Arc::clone(&store),
         Arc::clone(&processes),
         audit_only,
+        analyzer.clone(),
     )
     .await
     .context("could not bind local IPC endpoint")?;
@@ -96,6 +97,14 @@ async fn main() -> Result<()> {
         poll_interval: Duration::from_millis(args.process_poll_ms),
         ..ProcessTelemetryMonitor::default()
     };
+    if let Some(analyzer) = &analyzer {
+        let analyzer = Arc::clone(analyzer);
+        tokio::spawn(async move {
+            if let Err(error) = analyzer.warm_up().await {
+                eprintln!("warning: AI model warm-up failed: {error:#}");
+            }
+        });
+    }
     tokio::select! {
         result = signal::ctrl_c() => result.context("could not listen for Ctrl+C"),
         result = ipc.run() => result.context("local IPC server failed"),

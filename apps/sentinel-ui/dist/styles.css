@@ -208,6 +208,62 @@ button:disabled { cursor: wait; opacity: .6; }
 .action-note { margin: 0 0 7px; color: #edc4c9; font-size: 11px; line-height: 1.45; }
 .action-note:last-child { margin-bottom: 0; }
 
+.chat {
+  flex: none;
+  padding: 9px 12px 12px;
+  border-top: 1px solid var(--line);
+  background: rgba(26, 35, 46, .66);
+  backdrop-filter: blur(20px);
+}
+.chat-drawer { margin-bottom: 9px; }
+.chat-drawer summary {
+  color: #b7ddd8;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 650;
+  padding: 3px 1px;
+}
+.chat-thread {
+  display: grid;
+  gap: 7px;
+  max-height: min(155px, 24vh);
+  overflow: auto;
+  scrollbar-width: thin;
+  padding: 6px 1px 2px;
+}
+.chat-message {
+  width: fit-content;
+  max-width: 92%;
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.chat-question { justify-self: end; background: #263b42; }
+.chat-answer { background: #1a262e; }
+.chat-error { color: #efb7bc; }
+.chat-thinking { color: var(--muted); }
+.chat-suggestions { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 7px; }
+.chat-suggestions button {
+  border: 1px solid var(--line);
+  padding: 4px 6px;
+  border-radius: 20px;
+  background: rgba(129, 180, 173, .075);
+  color: #bfd4d7;
+  font-size: 9px;
+  white-space: nowrap;
+}
+.chat-suggestions button:hover { background: rgba(129, 180, 173, .19); }
+.chat-form { display: flex; gap: 5px; padding: 4px; border: 1px solid var(--line); border-radius: 11px; background: rgba(15, 18, 25, .6); }
+.chat-form input { min-width: 0; flex: 1; border: 0; border-radius: 6px; background: transparent; padding: 5px 6px; color: inherit; font: inherit; font-size: 12px; }
+.chat-form input::placeholder { color: var(--muted); }
+.chat-form button { padding: 5px 10px; border: 1px solid #527672; border-radius: 7px; background: #254447; color: #d9f5ed; font-size: 11px; font-weight: 650; }
+.chat-form button:hover { background: #315458; }
+
 @keyframes orb-pulse {
   0%, 100% { box-shadow: 0 0 0 0 rgba(var(--signal-rgb), .22), 0 0 9px rgba(var(--signal-rgb), .5); }
   65% { box-shadow: 0 0 0 5px rgba(var(--signal-rgb), 0), 0 0 9px rgba(var(--signal-rgb), .5); }

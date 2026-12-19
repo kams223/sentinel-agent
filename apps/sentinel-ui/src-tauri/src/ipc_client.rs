@@ -6,21 +6,28 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWrite
 use tokio::time::timeout;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
+const CHAT_TIMEOUT: Duration = Duration::from_secs(330);
 const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 
 pub async fn send(request: IpcRequest) -> Result<IpcResponse, String> {
-    timeout(REQUEST_TIMEOUT, async {
-        let stream = connect().await.map_err(|error| match error.kind() {
+    let reply_timeout = if matches!(&request, IpcRequest::AskSentinel { .. }) {
+        CHAT_TIMEOUT
+    } else {
+        REQUEST_TIMEOUT
+    };
+    let stream = timeout(REQUEST_TIMEOUT, connect())
+        .await
+        .map_err(|_| "Sentinel daemon did not accept the connection in time.".to_owned())?
+        .map_err(|error| match error.kind() {
             io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
                 "Sentinel daemon is offline.".to_owned()
             }
             io::ErrorKind::PermissionDenied => "Access to Sentinel daemon was denied.".to_owned(),
             _ => format!("Could not connect to Sentinel daemon: {error}"),
         })?;
-        exchange(stream, request).await
-    })
-    .await
-    .map_err(|_| "Sentinel daemon did not respond in time.".to_owned())?
+    timeout(reply_timeout, exchange(stream, request))
+        .await
+        .map_err(|_| "Sentinel daemon did not respond in time.".to_owned())?
 }
 
 async fn exchange(

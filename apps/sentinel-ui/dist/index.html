@@ -45,6 +45,21 @@
         </div>
         <ol class="alert-list" id="alert-list" hidden></ol>
       </section>
+      <footer class="chat">
+        <details class="chat-drawer" id="chat-drawer" hidden>
+          <summary>Ask Sentinel</summary>
+          <div id="chat-thread" class="chat-thread" role="log" aria-label="Ask Sentinel conversation"></div>
+        </details>
+        <div class="chat-suggestions" aria-label="Suggested questions">
+          <button type="button">What just triggered?</button>
+          <button type="button">Is my laptop safe right now?</button>
+          <button type="button">Any suspended processes?</button>
+        </div>
+        <form class="chat-form" id="chat-form">
+          <input id="chat-question" type="text" aria-label="Ask Sentinel about your laptop" placeholder="Ask Sentinel about your laptop..." autocomplete="off" maxlength="1000" required>
+          <button id="chat-send" type="submit">Send</button>
+        </form>
+      </footer>
     </main>
   </body>
 </html>

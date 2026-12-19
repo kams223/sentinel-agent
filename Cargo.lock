@@ -1200,6 +1200,7 @@ dependencies = [
  "anyhow",
  "reqwest",
  "sentinel-core",
+ "sentinel-store",
  "serde",
  "serde_json",
  "tokio",

@@ -1,9 +1,12 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
-use anyhow::{anyhow, ensure, Result};
+use anyhow::{anyhow, ensure, Context, Result};
 use futures_util::{SinkExt, StreamExt};
-use sentinel_core::ipc::{DaemonMode, DaemonStats, IpcRequest, IpcResponse};
+use sentinel_brain::ForensicAnalyzer;
+use sentinel_core::ipc::{
+    DaemonMode, DaemonStats, IpcRequest, IpcResponse, MAX_CHAT_QUESTION_BYTES,
+};
 use sentinel_core::ProcessController;
 use sentinel_store::AlertStore;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -96,6 +99,7 @@ struct State {
     store: Arc<AlertStore>,
     processes: Arc<ManagedProcesses>,
     audit_only: bool,
+    analyzer: Option<Arc<ForensicAnalyzer>>,
 }
 
 impl IpcServer {
@@ -104,6 +108,7 @@ impl IpcServer {
         store: Arc<AlertStore>,
         processes: Arc<ManagedProcesses>,
         audit_only: bool,
+        analyzer: Option<Arc<ForensicAnalyzer>>,
     ) -> Result<Self> {
         Ok(Self {
             listener: platform::Listener::bind(endpoint).await?,
@@ -111,6 +116,7 @@ impl IpcServer {
                 store,
                 processes,
                 audit_only,
+                analyzer,
             }),
         })
     }
@@ -179,6 +185,28 @@ async fn dispatch(request: IpcRequest, state: &State) -> Result<IpcResponse> {
             let alerts =
                 task::spawn_blocking(move || store.get_recent_alerts_with_triage(limit)).await??;
             Ok(IpcResponse::RecentAlerts { alerts })
+        }
+        IpcRequest::AskSentinel { question } => {
+            let question = question.trim();
+            ensure!(
+                !question.is_empty()
+                    && question.len() <= MAX_CHAT_QUESTION_BYTES
+                    && !question.chars().any(char::is_control),
+                "Enter a question of up to {MAX_CHAT_QUESTION_BYTES} bytes on one line"
+            );
+            let analyzer = state
+                .analyzer
+                .as_ref()
+                .context("Ask Sentinel is disabled")?;
+            let store = Arc::clone(&state.store);
+            let alerts = task::spawn_blocking(move || store.get_recent_alerts(10)).await??;
+            let mode = if state.audit_only {
+                "audit_only"
+            } else {
+                "active_defense"
+            };
+            let answer = analyzer.chat_with_context(question, &alerts, mode).await?;
+            Ok(IpcResponse::ChatReply { answer })
         }
         IpcRequest::ResumePid { pid } | IpcRequest::KillPid { pid } => {
             let kill = matches!(request, IpcRequest::KillPid { .. });

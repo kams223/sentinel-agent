@@ -316,6 +316,64 @@ hideWindow.addEventListener("click", async () => {
   renderFeed();
 });
 
+const chatForm = document.querySelector("#chat-form");
+const chatDrawer = document.querySelector("#chat-drawer");
+const chatThread = document.querySelector("#chat-thread");
+const chatInput = document.querySelector("#chat-question");
+const chatSend = document.querySelector("#chat-send");
+const chatSuggestions = document.querySelectorAll(".chat-suggestions button");
+let asking = false;
+
+function scrollChat() {
+  chatThread.scrollTop = chatThread.scrollHeight;
+}
+
+async function ask(question) {
+  question = question.trim();
+  if (asking || !question) return;
+  chatDrawer.hidden = false;
+  chatDrawer.open = true;
+  if (new TextEncoder().encode(question).length > 1000) {
+    chatThread.append(node("p", "chat-message chat-error", "That question is too long. Please shorten it."));
+    scrollChat();
+    return;
+  }
+  asking = true;
+  chatSend.disabled = true;
+  for (const chip of chatSuggestions) chip.disabled = true;
+  chatInput.value = "";
+  const thinking = node("p", "chat-message chat-thinking");
+  const pulse = node("span", "pending-dot");
+  pulse.setAttribute("aria-hidden", "true");
+  thinking.append(pulse, document.createTextNode("Thinking…"));
+  chatThread.append(node("p", "chat-message chat-question", question), thinking);
+  scrollChat();
+  try {
+    const reply = await invoke("ask_sentinel", { question });
+    if (reply?.type !== "chat_reply" || typeof reply.answer !== "string") {
+      throw new Error("Sentinel returned an unexpected reply.");
+    }
+    thinking.replaceWith(node("p", "chat-message chat-answer", reply.answer));
+  } catch (error) {
+    thinking.replaceWith(node("p", "chat-message chat-error", message(error)));
+    if (!chatInput.value) chatInput.value = question;
+  } finally {
+    asking = false;
+    chatSend.disabled = false;
+    for (const chip of chatSuggestions) chip.disabled = false;
+    scrollChat();
+  }
+}
+
+chatForm.addEventListener("submit", event => {
+  event.preventDefault();
+  void ask(chatInput.value);
+});
+for (const chip of chatSuggestions) {
+  chip.addEventListener("click", () => void ask(chip.textContent));
+}
+chatDrawer.addEventListener("toggle", scrollChat);
+
 window.addEventListener("focus", refresh);
 window.setInterval(refresh, 2000);
 void refresh();

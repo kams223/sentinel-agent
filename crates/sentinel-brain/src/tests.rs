@@ -41,62 +41,97 @@ async fn parses_plain_and_fenced_reports_from_chat_completions() -> Result<()> {
     for content in [report.to_string(), format!("```json\r\n{report}\r\n```")] {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let analyzer = ForensicAnalyzer::with_timeout(config(&listener)?, Duration::from_secs(3))?;
-        let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await?;
-            let mut stream = BufReader::new(stream);
-            let mut request = String::new();
-            stream.read_line(&mut request).await?;
-            assert_eq!(request.trim_end(), "POST /v1/chat/completions HTTP/1.1");
-
-            let mut length = None;
-            let mut authorization = None;
-            loop {
-                let mut header = String::new();
-                ensure!(
-                    stream.read_line(&mut header).await? != 0,
-                    "truncated request"
-                );
-                if header == "\r\n" {
-                    break;
-                }
-                if let Some((name, value)) = header.split_once(':') {
-                    if name.eq_ignore_ascii_case("content-length") {
-                        length = Some(value.trim().parse()?);
-                    } else if name.eq_ignore_ascii_case("authorization") {
-                        authorization = Some(value.trim().to_owned());
-                    }
-                }
-            }
-            assert_eq!(authorization.as_deref(), Some("Bearer mock-only-key"));
-            let mut body = vec![0; length.context("missing content length")?];
-            stream.read_exact(&mut body).await?;
-            let request: serde_json::Value = serde_json::from_slice(&body)?;
-            assert_eq!(request["model"], BrainConfig::default().model);
-            assert_eq!(request["messages"][0]["role"], "system");
-            let evidence = request["messages"][1]["content"]
-                .as_str()
-                .context("missing evidence")?;
-            let submitted: Alert = serde_json::from_str(evidence)?;
-            assert_eq!(submitted.id, "test-alert");
-
-            let body = json!({"choices": [{"message": {"content": content}}]}).to_string();
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
-                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len(),
-            );
-            stream.get_mut().write_all(response.as_bytes()).await?;
-            Ok::<_, anyhow::Error>(())
-        });
+        let server = tokio::spawn(serve_completion(listener, content));
 
         let actual = analyzer.analyze(&alert()).await;
         let server_result = timeout(Duration::from_secs(4), server)
             .await
             .context("mock server did not finish")?
             .context("mock server task failed")?;
-        server_result?;
+        let request = server_result?;
+        let evidence = request["messages"][1]["content"]
+            .as_str()
+            .context("missing evidence")?;
+        let submitted: Alert = serde_json::from_str(evidence)?;
+        assert_eq!(submitted.id, "test-alert");
+
         assert_eq!(serde_json::to_value(actual?)?, report);
     }
+    Ok(())
+}
+
+async fn serve_completion(listener: TcpListener, content: String) -> Result<serde_json::Value> {
+    let (stream, _) = listener.accept().await?;
+    let mut stream = BufReader::new(stream);
+    let mut request = String::new();
+    stream.read_line(&mut request).await?;
+    assert_eq!(request.trim_end(), "POST /v1/chat/completions HTTP/1.1");
+
+    let mut length = None;
+    let mut authorization = None;
+    loop {
+        let mut header = String::new();
+        ensure!(
+            stream.read_line(&mut header).await? != 0,
+            "truncated request"
+        );
+        if header == "\r\n" {
+            break;
+        }
+        if let Some((name, value)) = header.split_once(':') {
+            if name.eq_ignore_ascii_case("content-length") {
+                length = Some(value.trim().parse()?);
+            } else if name.eq_ignore_ascii_case("authorization") {
+                authorization = Some(value.trim().to_owned());
+            }
+        }
+    }
+    assert_eq!(authorization.as_deref(), Some("Bearer mock-only-key"));
+    let mut body = vec![0; length.context("missing content length")?];
+    stream.read_exact(&mut body).await?;
+    let request: serde_json::Value = serde_json::from_slice(&body)?;
+    assert_eq!(request["model"], BrainConfig::default().model);
+    assert_eq!(request["messages"][0]["role"], "system");
+    let body = json!({"choices": [{"message": {"content": content}}]}).to_string();
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len(),
+    );
+    stream.get_mut().write_all(response.as_bytes()).await?;
+    Ok(request)
+}
+
+#[tokio::test]
+async fn chat_sends_sanitized_context_and_warm_up_uses_one_token() -> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let analyzer = ForensicAnalyzer::with_timeout(config(&listener)?, Duration::from_secs(3))?;
+    let mut evidence = alert();
+    evidence.title = "Canary touched with API_TOKEN=private-test-token".into();
+    let answer = "A canary file was touched. The daemon is in audit-only mode.";
+    let fenced = format!("```text\n{answer}\n```");
+    let server = tokio::spawn(serve_completion(listener, fenced));
+    let reply = analyzer
+        .chat_with_context("What happened?", &[evidence], "audit_only")
+        .await?;
+    let request = timeout(Duration::from_secs(4), server).await???;
+    let content = request["messages"][1]["content"]
+        .as_str()
+        .context("missing chat context")?;
+    let context: serde_json::Value = serde_json::from_str(content)?;
+    assert!(!content.contains("private-test-token"));
+    assert_eq!(context["daemon_mode"], "audit_only");
+    assert_eq!(context["question"], "What happened?");
+    assert_eq!(context["recent_alerts"][0]["id"], "test-alert");
+    assert_eq!(reply, answer);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let analyzer = ForensicAnalyzer::with_timeout(config(&listener)?, Duration::from_secs(3))?;
+    let server = tokio::spawn(serve_completion(listener, "OK".into()));
+    analyzer.warm_up().await?;
+    let request = timeout(Duration::from_secs(4), server).await???;
+    assert_eq!(request["max_tokens"], 1);
+    assert!(!request.to_string().contains("recent_alerts"));
     Ok(())
 }
 
