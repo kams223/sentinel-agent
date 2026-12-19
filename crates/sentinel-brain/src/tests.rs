@@ -123,7 +123,7 @@ async fn chat_sends_sanitized_context_and_warm_up_uses_one_token() -> Result<()>
     assert_eq!(context["daemon_mode"], "audit_only");
     assert_eq!(context["question"], "What happened?");
     assert_eq!(context["recent_alerts"][0]["id"], "test-alert");
-    assert_eq!(reply, answer);
+    assert_eq!(reply, format!("Sentinel is in Audit Only mode. {answer}"));
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let analyzer = ForensicAnalyzer::with_timeout(config(&listener)?, Duration::from_secs(3))?;
