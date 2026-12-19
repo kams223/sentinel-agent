@@ -33,6 +33,7 @@ let stats;
 let recent = [];
 let feedReady = false;
 let feedError = "";
+let statusError = "";
 let windowError = "";
 let confirming;
 let polling = false;
@@ -64,7 +65,7 @@ function renderPulse() {
   panel.dataset.mode = mode;
   headings.badge.textContent = badge;
   headings.title.textContent = title;
-  headings.detail.textContent = detail;
+  headings.detail.textContent = statusError || detail;
   headings.total.textContent = formatCount(stats?.total_alerts);
   headings.suspended.textContent = formatCount(stats?.suspended_pids?.length);
   const resumed = stats?.resumed_processes;
@@ -282,6 +283,7 @@ async function refresh() {
     const statusLive = status.status === "fulfilled" &&
       (status.value?.mode === "active_defense" || status.value?.mode === "audit_only");
     mode = statusLive ? status.value.mode : "offline";
+    statusError = status.status === "rejected" ? message(status.reason) : "";
     stats = statusLive ? status.value.stats : undefined;
     feedReady = feed.status === "fulfilled" && Array.isArray(feed.value?.alerts);
     if (feedReady) {

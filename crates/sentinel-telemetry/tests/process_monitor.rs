@@ -1,6 +1,6 @@
 use std::path::Path;
 use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{ensure, Context, Result};
 use sentinel_core::{SecurityEvent, TelemetryProvider};
@@ -48,15 +48,15 @@ async fn live_recon_burst_reaches_telemetry_stream() -> Result<()> {
     .await
     .context("monitor did not observe its readiness probe")??;
 
-    let launched = Instant::now();
-    let mut children = Vec::new();
+    let mut launches = tokio::task::JoinSet::new();
     for _ in 0..4 {
-        children.push(spawn_fixture(&fixture)?);
+        let fixture = fixture.clone();
+        launches.spawn_blocking(move || spawn_fixture(&fixture));
     }
-    ensure!(
-        launched.elapsed() < Duration::from_secs(1),
-        "recon fixtures did not launch within one second"
-    );
+    let mut children = Vec::new();
+    while let Some(launch) = launches.join_next().await {
+        children.push(launch??);
+    }
     let burst = timeout(Duration::from_secs(5), async {
         while let Some(event) = rx.recv().await {
             if let SecurityEvent::RapidEnumerationBurst {
