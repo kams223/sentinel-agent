@@ -145,7 +145,7 @@ async fn run_telemetry(
                 process,
                 destination,
             } => {
-                let title = format!("Suspicious outbound connection to {destination}");
+                let title = format!("Suspicious outbound TCP activity to {destination}");
                 (title, Some(process.pid))
             }
             SecurityEvent::ProcessSpawned { .. } => continue,

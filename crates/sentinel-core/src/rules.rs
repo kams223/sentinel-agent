@@ -158,14 +158,12 @@ pub fn evaluate_egress(
     if C2_PORTS.contains(&remote_port) {
         Some((
             ThreatSeverity::Critical,
-            format!("PID {pid} ({process_name}) connected to {endpoint}, a port commonly used for command and control"),
+            format!("PID {pid} ({process_name}) targeted {endpoint}, a port commonly used for command and control"),
         ))
     } else if !COMMON_PORTS.contains(&remote_port) && matches_binary(process_name, EGRESS_SHELLS) {
         Some((
             ThreatSeverity::High,
-            format!(
-                "PID {pid} ({process_name}) opened a connection to {endpoint} on an unusual port"
-            ),
+            format!("PID {pid} ({process_name}) targeted {endpoint} on an unusual port"),
         ))
     } else {
         None
