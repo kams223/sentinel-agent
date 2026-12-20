@@ -9,6 +9,7 @@ pub mod triage;
 pub use events::{Alert, ProcessContext, SecurityEvent, ThreatSeverity};
 pub use rules::{
     evaluate_egress, evaluate_event, scan_text_for_prompt_injection, BehaviorAnalyzer,
+    FileVelocityTracker,
 };
 pub use traits::{ProcessController, TelemetryProvider};
 pub use triage::TriageReport;

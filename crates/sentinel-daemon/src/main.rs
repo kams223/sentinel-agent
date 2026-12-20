@@ -59,6 +59,10 @@ struct Args {
     #[arg(long, default_value = "sentinel.db")]
     db_path: PathBuf,
 
+    /// Deploy canaries and watch writes in existing Desktop and Documents directories.
+    #[arg(long)]
+    protect_user_dirs: bool,
+
     /// Interval between process snapshots in milliseconds.
     #[arg(long, default_value_t = DEFAULT_POLL_INTERVAL.as_millis() as u64, value_parser = clap::value_parser!(u64).range(1..))]
     process_poll_ms: u64,
@@ -157,6 +161,11 @@ async fn run_daemon(
     let _watcher = canaries
         .watch(tx.clone())
         .context("could not start canary watcher")?;
+    let _user_watcher = if args.protect_user_dirs {
+        watch_user_dirs(&tx).await
+    } else {
+        None
+    };
     let monitor = ProcessTelemetryMonitor {
         poll_interval: Duration::from_millis(args.process_poll_ms),
         ..ProcessTelemetryMonitor::default()
@@ -183,6 +192,66 @@ async fn run_daemon(
     }
 }
 
+async fn watch_user_dirs(
+    tx: &mpsc::Sender<SecurityEvent>,
+) -> Option<sentinel_canary::CanaryWatcher> {
+    let home = match dirs::home_dir() {
+        Some(path) => tokio::fs::canonicalize(path).await.ok(),
+        None => None,
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut managers = Vec::new();
+    for path in [dirs::desktop_dir(), dirs::document_dir()]
+        .into_iter()
+        .flatten()
+    {
+        let Ok(path) = tokio::fs::canonicalize(path).await else {
+            continue;
+        };
+        if home.as_ref() == Some(&path) || path.parent().is_none() || !seen.insert(path.clone()) {
+            continue;
+        }
+        let mut manager = CanaryManager::new(&path);
+        if let Err(error) = manager.deploy().await {
+            eprintln!(
+                "warning: could not deploy user-directory canaries in {}: {error:#}",
+                path.display()
+            );
+            continue;
+        }
+        #[cfg(windows)]
+        {
+            let paths: Vec<_> = manager.hashes().keys().cloned().collect();
+            match task::spawn_blocking(move || -> Result<()> {
+                for path in paths {
+                    sentinel_os_windows::mark_hidden(&path)?;
+                }
+                Ok(())
+            })
+            .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    eprintln!("warning: could not hide user-directory canaries: {error:#}")
+                }
+                Err(error) => eprintln!("warning: canary attribute task failed: {error}"),
+            }
+        }
+        managers.push(manager);
+    }
+    if managers.is_empty() {
+        eprintln!("warning: no existing Desktop or Documents directories available to protect");
+        return None;
+    }
+    match CanaryManager::watch_user_dirs(&managers, tx.clone()) {
+        Ok(watcher) => Some(watcher),
+        Err(error) => {
+            eprintln!("warning: could not start user-directory watcher: {error:#}");
+            None
+        }
+    }
+}
+
 async fn run_telemetry(
     mut rx: mpsc::Receiver<SecurityEvent>,
     store: Arc<AlertStore>,
@@ -190,6 +259,7 @@ async fn run_telemetry(
     processes: Arc<ManagedProcesses>,
     audit_only: Arc<AtomicBool>,
 ) -> Result<()> {
+    let locker_slots = Arc::new(tokio::sync::Semaphore::new(1));
     while let Some(event) = rx.recv().await {
         let Some(severity @ (ThreatSeverity::High | ThreatSeverity::Critical)) =
             evaluate_event(&event)
@@ -198,6 +268,9 @@ async fn run_telemetry(
         };
 
         let (title, pid) = match &event {
+            SecurityEvent::RansomwareBehaviorDetected { pid, .. } => {
+                ("Ransomware behavior detected".into(), *pid)
+            }
             SecurityEvent::CanaryTriggered { process, .. } => (
                 "Canary triggered".into(),
                 process.as_ref().map(|process| process.pid),
@@ -230,7 +303,7 @@ async fn run_telemetry(
                 Err(error) => format!("suspend_failed: {error:#}"),
             },
         };
-        let alert = Alert {
+        let mut alert = Alert {
             id: Uuid::new_v4().to_string(),
             timestamp: SystemTime::now(),
             severity,
@@ -238,32 +311,69 @@ async fn run_telemetry(
             event,
             action_taken: Some(action_taken),
         };
-        let alert_store = Arc::clone(&store);
-        let sanitized = task::spawn_blocking(move || -> Result<Alert> {
-            let sanitized = sanitize_alert(&alert);
-            // Never persist clipboard excerpts, even in the local alert database.
-            if matches!(&alert.event, SecurityEvent::PromptInjectionDetected { .. }) {
-                alert_store.insert_alert(&sanitized)?;
-            } else {
-                alert_store.insert_alert(&alert)?;
+        if let SecurityEvent::CanaryTriggered {
+            process: None,
+            path,
+            ..
+        } = &alert.event
+        {
+            if let Ok(permit) = Arc::clone(&locker_slots).try_acquire_owned() {
+                let (path, processes) = (path.clone(), Arc::clone(&processes));
+                let store = Arc::clone(&store);
+                let analyzer = analyzer.clone();
+                tokio::spawn(async move {
+                    let lookup = task::spawn_blocking(move || {
+                        let _permit = permit;
+                        processes.find_file_locker_pid(&path)
+                    });
+                    if let Ok(Ok(pid)) =
+                        tokio::time::timeout(Duration::from_millis(200), lookup).await
+                    {
+                        if let SecurityEvent::CanaryTriggered { locker_pid, .. } = &mut alert.event
+                        {
+                            *locker_pid = pid;
+                        }
+                    }
+                    if let Err(error) = persist_alert(alert, store, analyzer.as_ref()).await {
+                        eprintln!("warning: could not record canary alert: {error:#}");
+                    }
+                });
+                continue;
             }
-            print_json_line(&sanitized)?;
-            Ok(sanitized)
-        })
-        .await??;
-
-        if let Some(analyzer) = &analyzer {
-            let analyzer = Arc::clone(analyzer);
-            let store = Arc::clone(&store);
-            tokio::spawn(async move {
-                if let Err(error) = triage_alert(&analyzer, store, &sanitized).await {
-                    eprintln!(
-                        "warning: AI triage failed for alert {}: {error:#}",
-                        sanitized.id
-                    );
-                }
-            });
         }
+        persist_alert(alert, Arc::clone(&store), analyzer.as_ref()).await?;
+    }
+    Ok(())
+}
+
+async fn persist_alert(
+    alert: Alert,
+    store: Arc<AlertStore>,
+    analyzer: Option<&Arc<ForensicAnalyzer>>,
+) -> Result<()> {
+    let alert_store = Arc::clone(&store);
+    let sanitized = task::spawn_blocking(move || -> Result<Alert> {
+        let sanitized = sanitize_alert(&alert);
+        // Never persist clipboard excerpts, even in the local alert database.
+        if matches!(&alert.event, SecurityEvent::PromptInjectionDetected { .. }) {
+            alert_store.insert_alert(&sanitized)?;
+        } else {
+            alert_store.insert_alert(&alert)?;
+        }
+        print_json_line(&sanitized)?;
+        Ok(sanitized)
+    })
+    .await??;
+    if let Some(analyzer) = analyzer {
+        let analyzer = Arc::clone(analyzer);
+        tokio::spawn(async move {
+            if let Err(error) = triage_alert(&analyzer, store, &sanitized).await {
+                eprintln!(
+                    "warning: AI triage failed for alert {}: {error:#}",
+                    sanitized.id
+                );
+            }
+        });
     }
     Ok(())
 }

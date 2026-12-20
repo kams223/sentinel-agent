@@ -82,7 +82,13 @@ fn sanitize_with_home(alert: &Alert, home: Option<&Path>) -> Alert {
             *parent_name = clean(parent_name);
             *reason = clean(reason);
         }
-        SecurityEvent::CanaryTriggered { process, path } => {
+        SecurityEvent::RansomwareBehaviorDetected {
+            indicator, details, ..
+        } => {
+            *indicator = clean(indicator);
+            *details = clean(details);
+        }
+        SecurityEvent::CanaryTriggered { process, path, .. } => {
             *path = clean_path(path);
             if let Some(process) = process {
                 clean_process(process);
@@ -166,6 +172,7 @@ mod tests {
             severity: ThreatSeverity::Critical,
             title: "AWS_SECRET_ACCESS_KEY='sensitive words'".into(),
             event: SecurityEvent::CanaryTriggered {
+                locker_pid: None,
                 path: home.join(".canary_env"),
                 process: Some(ProcessContext {
                     pid: 42,
@@ -201,7 +208,7 @@ mod tests {
         assert!(serialized.contains(REDACTED));
         assert!(matches!(
             sanitized.event,
-            SecurityEvent::CanaryTriggered { path, process: Some(process) }
+            SecurityEvent::CanaryTriggered { path, process: Some(process), .. }
                 if path.starts_with("~")
                     && process.pid == 42
                     && process.exe_path.as_ref().is_some_and(|path| path.starts_with("~"))

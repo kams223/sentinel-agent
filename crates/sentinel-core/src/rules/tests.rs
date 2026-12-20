@@ -257,3 +257,78 @@ fn recon_with_an_unknown_parent_does_not_form_a_burst() {
     }
     assert!(analyzer.recon_spawns.is_empty());
 }
+
+#[test]
+fn recovery_tampering_commands_emit_critical_events() {
+    for (name, args) in [
+        ("VSSADMIN.EXE", &["DeLeTe", "shadows", "/all", "/quiet"][..]),
+        (
+            "bcdedit",
+            &["/set", "{default}", "recoveryenabled", "no"][..],
+        ),
+        ("wbadmin", &["delete", "catalog"][..]),
+        ("wmic", &["shadowcopy", "delete"][..]),
+        ("tmutil", &["deletelocalsnapshots", "2026-01-01"][..]),
+        ("rm", &["-rf", "/var/backups"][..]),
+        ("rm", &["-rf", "/home/alice/.ssh"][..]),
+    ] {
+        let process = ProcessContext {
+            pid: 42,
+            ppid: None,
+            name: name.into(),
+            cmdline: std::iter::once(name)
+                .chain(args.iter().copied())
+                .map(str::to_owned)
+                .collect(),
+            exe_path: None,
+            is_signed: None,
+        };
+        let events = BehaviorAnalyzer::new().inspect_process(&process, None);
+        assert!(
+            matches!(
+                &events[..],
+                [SecurityEvent::RansomwareBehaviorDetected { pid: Some(42), .. }]
+            ),
+            "{name}"
+        );
+        assert!(matches!(
+            evaluate_event(&events[0]),
+            Some(ThreatSeverity::Critical)
+        ));
+    }
+}
+
+#[test]
+fn file_velocity_counts_distinct_paths_within_one_second() {
+    let mut tracker = FileVelocityTracker::default();
+    let now = Instant::now();
+    for _ in 0..20 {
+        assert!(tracker.observe_at(Path::new("repeated"), now).is_none());
+    }
+    for index in 1..14 {
+        assert!(tracker
+            .observe_at(Path::new(&format!("file-{index}")), now)
+            .is_none());
+    }
+    let alert = tracker.observe_at(Path::new("last"), now + FILE_WINDOW);
+    assert!(matches!(
+        alert,
+        Some(SecurityEvent::RansomwareBehaviorDetected { pid: None, .. })
+    ));
+    assert!(tracker
+        .observe_at(Path::new("another"), now + FILE_WINDOW)
+        .is_none());
+
+    let mut tracker = FileVelocityTracker::default();
+    for index in 0..14 {
+        assert!(tracker
+            .observe_at(Path::new(&format!("old-{index}")), now)
+            .is_none());
+    }
+    assert!(tracker
+        .observe_at(
+            Path::new("new"),
+            now + FILE_WINDOW + Duration::from_millis(1)
+        )
+        .is_none());
+}

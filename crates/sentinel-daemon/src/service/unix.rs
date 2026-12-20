@@ -64,7 +64,11 @@ impl Service {
 
     fn arguments(&self) -> Result<Vec<String>> {
         let executable = env::current_exe()?;
-        let mut args = vec![path_text(&executable)?.into(), "--audit-only".into()];
+        let mut args = vec![
+            path_text(&executable)?.into(),
+            "--audit-only".into(),
+            "--protect-user-dirs".into(),
+        ];
         if self.uid == 0 || cfg!(target_os = "linux") {
             args.push("--disable-clipboard-guard".into());
         }

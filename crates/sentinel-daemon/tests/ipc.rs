@@ -56,6 +56,7 @@ async fn local_client_queries_alerts_and_controls_only_managed_pids() -> Result<
             severity: ThreatSeverity::Critical,
             title: "Canary triggered".into(),
             event: SecurityEvent::CanaryTriggered {
+                locker_pid: None,
                 process: None,
                 path: ".canary_env".into(),
             },

@@ -96,12 +96,16 @@ impl ProcessSnapshot {
             if pid.as_u32() == 0 || previous.get(&pid) == Some(&process.start_time()) {
                 continue;
             }
-            let parent = process.parent().filter(|pid| pid.as_u32() != 0);
+            let parent = process.parent().filter(|pid| {
+                pid.as_u32() != 0
+                    && processes
+                        .get(pid)
+                        .is_none_or(|parent| parent.start_time() <= process.start_time())
+            });
             let parent_name = parent
                 .and_then(|pid| processes.get(&pid))
-                .filter(|parent| parent.start_time() <= process.start_time())
                 .map(|parent| parent.name().to_string_lossy());
-            let context = process_context(process);
+            let context = process_context(process, parent);
             events.extend(
                 self.analyzer
                     .inspect_process(&context, parent_name.as_deref()),
@@ -121,10 +125,10 @@ fn process_refresh_kind() -> ProcessRefreshKind {
         .with_exe(UpdateKind::OnlyIfNotSet)
 }
 
-fn process_context(process: &Process) -> ProcessContext {
+fn process_context(process: &Process, parent: Option<Pid>) -> ProcessContext {
     ProcessContext {
         pid: process.pid().as_u32(),
-        ppid: process.parent().map(Pid::as_u32).filter(|&pid| pid != 0),
+        ppid: parent.map(Pid::as_u32).filter(|&pid| pid != 0),
         name: process.name().to_string_lossy().into_owned(),
         cmdline: process
             .cmd()

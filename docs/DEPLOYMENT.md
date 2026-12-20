@@ -117,3 +117,18 @@ foreground copy before service installation. When moving the binaries to a
 new location, unregister the old service first, then register the installed
 binary at its new stable location. Uninstall retains databases and canaries
 for recovery or deliberate removal by the operator.
+
+
+## Ransomware protection
+
+Service registrations enable `--protect-user-dirs`. For foreground use, add
+that flag to monitor existing Desktop and Documents directories for the
+daemon's account. A system service uses its service account's directories.
+Use a per-user service where supported, or foreground execution in the
+desktop account, to cover that user's files.
+
+Sentinel records a critical alert when at least 15 distinct paths are
+modified or renamed within one second. Recovery-tampering alerts with a
+process PID follow the configured protection mode. The locker reported for a
+canary is evidence of an open handle, so it does not trigger suspension by
+itself. Native file watchers and locker queries can miss short-lived handles.

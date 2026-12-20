@@ -14,6 +14,7 @@ fn alert() -> Alert {
         severity: ThreatSeverity::Critical,
         title: "Canary touched".into(),
         event: SecurityEvent::CanaryTriggered {
+            locker_pid: None,
             process: None,
             path: "~/canary/.canary_env".into(),
         },

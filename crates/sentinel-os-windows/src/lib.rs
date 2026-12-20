@@ -23,7 +23,15 @@ extern "system" {
 
 pub struct WindowsProcessController;
 
+mod file_locker;
+
+pub use file_locker::mark_hidden;
+
 impl ProcessController for WindowsProcessController {
+    fn find_file_locker_pid(&self, path: &std::path::Path) -> Option<u32> {
+        file_locker::find(path)
+    }
+
     fn suspend_process(&self, pid: u32) -> Result<()> {
         let process = ProcessHandle::open(pid)?;
         // SAFETY: The handle is live and was opened with suspend/resume access.

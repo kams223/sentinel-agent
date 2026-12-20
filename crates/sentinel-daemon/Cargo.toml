@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+dirs = "6"
 clap = { version = "4", features = ["derive"] }
 sentinel-brain = { path = "../sentinel-brain" }
 sentinel-canary = { path = "../sentinel-canary" }

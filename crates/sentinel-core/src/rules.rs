@@ -1,5 +1,6 @@
 use std::collections::{hash_map::Entry, HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::{ProcessContext, SecurityEvent, ThreatSeverity};
@@ -68,6 +69,13 @@ impl BehaviorAnalyzer {
     ) -> Vec<SecurityEvent> {
         self.expire_recon(now);
         let mut events = Vec::new();
+        if let Some(indicator) = recovery_tampering(proc) {
+            events.push(SecurityEvent::RansomwareBehaviorDetected {
+                pid: Some(proc.pid),
+                indicator: "Recovery tampering".into(),
+                details: indicator.into(),
+            });
+        }
         if let Some(parent) = parent_name.filter(|name| matches_binary(name, LOTL_PARENTS)) {
             if matches_binary(&proc.name, LOTL_CHILDREN) {
                 events.push(SecurityEvent::SuspiciousExecutionChain {
@@ -117,6 +125,101 @@ fn matches_binary(name: &str, candidates: &[&str]) -> bool {
     candidates
         .iter()
         .any(|candidate| name.eq_ignore_ascii_case(candidate))
+}
+
+fn recovery_tampering(proc: &ProcessContext) -> Option<&'static str> {
+    let tool = |name| matches_binary(&proc.name, &[name]);
+    let command: Vec<_> = proc
+        .cmdline
+        .iter()
+        .flat_map(|arg| arg.split_ascii_whitespace())
+        .map(|token| token.trim_matches(['"', '\'']))
+        .collect();
+    let has = |word| command.iter().any(|token| token.eq_ignore_ascii_case(word));
+    if tool("vssadmin") && has("delete") {
+        Some("Volume shadow-copy deletion command")
+    } else if tool("wbadmin") && has("delete") {
+        Some("Windows backup deletion command")
+    } else if tool("bcdedit")
+        && command.windows(2).any(|args| {
+            args[0].eq_ignore_ascii_case("recoveryenabled") && args[1].eq_ignore_ascii_case("no")
+        })
+    {
+        Some("Windows recovery disable command")
+    } else if tool("wmic") && has("shadowcopy") && has("delete") {
+        Some("WMI shadow-copy deletion command")
+    } else if tool("tmutil") && has("deletelocalsnapshots") {
+        Some("Time Machine local snapshot deletion command")
+    } else if tool("rm") {
+        let mut recursive = false;
+        let mut force = false;
+        let mut options = true;
+        let mut protected_path = false;
+        for token in proc.cmdline.iter().skip(1) {
+            if options && token == "--" {
+                options = false;
+            } else if options && token.starts_with('-') {
+                recursive |= matches!(token.as_str(), "--recursive")
+                    || (!token.starts_with("--") && token.contains(['r', 'R']));
+                force |= token == "--force" || (!token.starts_with("--") && token.contains('f'));
+            } else {
+                let path = Path::new(token);
+                protected_path |= path.starts_with("/var/backups")
+                    || path.starts_with("~/.ssh")
+                    || ((path.starts_with("/home")
+                        || path.starts_with("/Users")
+                        || path.starts_with("/root"))
+                        && path.components().any(|part| part.as_os_str() == ".ssh"));
+            }
+        }
+        (recursive && force && protected_path)
+            .then_some("Recursive forced removal of backups or SSH data")
+    } else {
+        None
+    }
+}
+
+const FILE_WINDOW: Duration = Duration::from_secs(1);
+const FILE_THRESHOLD: usize = 15;
+
+/// Correlates distinct paths across watched roots, without inferring a writer PID.
+#[derive(Default)]
+pub struct FileVelocityTracker {
+    recent: HashMap<PathBuf, Instant>,
+    last_alert: Option<Instant>,
+}
+
+impl FileVelocityTracker {
+    pub fn observe(&mut self, path: &Path) -> Option<SecurityEvent> {
+        self.observe_at(path, Instant::now())
+    }
+
+    fn observe_at(&mut self, path: &Path, now: Instant) -> Option<SecurityEvent> {
+        self.recent
+            .retain(|_, time| now.duration_since(*time) <= FILE_WINDOW);
+        if self.recent.len() == FILE_THRESHOLD && !self.recent.contains_key(path) {
+            let oldest = self
+                .recent
+                .iter()
+                .min_by_key(|(_, time)| *time)
+                .map(|(path, _)| path.clone())?;
+            self.recent.remove(&oldest);
+        }
+        self.recent.insert(path.into(), now);
+        if self.recent.len() < FILE_THRESHOLD
+            || self
+                .last_alert
+                .is_some_and(|last| now.duration_since(last) <= FILE_WINDOW)
+        {
+            return None;
+        }
+        self.last_alert = Some(now);
+        Some(SecurityEvent::RansomwareBehaviorDetected {
+            pid: None,
+            indicator: "High-velocity file modification burst".into(),
+            details: "At least 15 distinct files changed within one second".into(),
+        })
+    }
 }
 
 const C2_PORTS: &[u16] = &[4444, 1337, 5555, 6666, 6667, 9001, 31337];
@@ -226,9 +329,9 @@ pub fn scan_text_for_prompt_injection(text: &str) -> Option<(ThreatSeverity, Str
 
 pub fn evaluate_event(event: &SecurityEvent) -> Option<ThreatSeverity> {
     match event {
-        SecurityEvent::CanaryTriggered { .. } | SecurityEvent::RapidEnumerationBurst { .. } => {
-            Some(ThreatSeverity::Critical)
-        }
+        SecurityEvent::CanaryTriggered { .. }
+        | SecurityEvent::RapidEnumerationBurst { .. }
+        | SecurityEvent::RansomwareBehaviorDetected { .. } => Some(ThreatSeverity::Critical),
         SecurityEvent::SuspiciousExecutionChain { .. } => Some(ThreatSeverity::High),
         SecurityEvent::PromptInjectionDetected {
             matched_pattern, ..

@@ -44,6 +44,10 @@ impl ManagedProcesses {
         }
     }
 
+    pub fn find_file_locker_pid(&self, path: &Path) -> Option<u32> {
+        self.controller.find_file_locker_pid(path)
+    }
+
     pub fn suspend(&self, pid: u32) -> Result<()> {
         ensure!(
             pid != 0 && pid != std::process::id(),

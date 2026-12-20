@@ -32,9 +32,16 @@ pub enum SecurityEvent {
     ProcessSpawned {
         process: ProcessContext,
     },
+    RansomwareBehaviorDetected {
+        pid: Option<u32>,
+        indicator: String,
+        details: String,
+    },
     CanaryTriggered {
         /// Filesystem watchers may report a path without identifying its caller.
         process: Option<ProcessContext>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        locker_pid: Option<u32>,
         path: PathBuf,
     },
     SuspiciousEgress {

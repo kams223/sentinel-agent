@@ -115,6 +115,7 @@ pub fn install() -> Result<()> {
                 executable_path: env::current_exe()?,
                 launch_arguments: vec![
                     "--audit-only".into(),
+                    "--protect-user-dirs".into(),
                     "--disable-clipboard-guard".into(),
                     "--canary-dir".into(),
                     state.join("canary_sandbox").into_os_string(),

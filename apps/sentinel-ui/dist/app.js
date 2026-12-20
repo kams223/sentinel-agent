@@ -97,7 +97,13 @@ function processFor(event) {
     event?.SuspiciousEgress?.process;
 }
 
+function pidFor(event) {
+  return processFor(event)?.pid ?? event?.RansomwareBehaviorDetected?.pid;
+}
+
 function contextFor(event, process) {
+  const ransomware = event?.RansomwareBehaviorDetected;
+  if (ransomware) return ransomware.indicator + " · " + ransomware.details;
   const injection = event?.PromptInjectionDetected;
   if (injection) return injection.source + " · " + injection.matched_pattern;
   const chain = event?.SuspiciousExecutionChain;
@@ -106,6 +112,10 @@ function contextFor(event, process) {
     return formatCount(event.RapidEnumerationBurst.entry_count) + " reconnaissance commands in 2 seconds";
   }
   const path = event?.CanaryTriggered?.path;
+  const locker = event?.CanaryTriggered?.locker_pid;
+  if (typeof path === "string" && locker) {
+    return path.split(/[\\/]/).pop() + " · Open by PID " + locker + " (unverified)";
+  }
   if (typeof path === "string") return path.split(/[\\/]/).pop();
   return process?.name;
 }
@@ -166,7 +176,7 @@ function eligibleAlerts() {
   if (!feedReady || (mode !== "active_defense" && mode !== "audit_only")) return eligible;
   const suspended = new Set(stats?.suspended_pids ?? []);
   for (const { alert } of recent) {
-    const pid = processFor(alert.event)?.pid;
+    const pid = pidFor(alert.event);
     if (suspended.has(pid) && !eligible.has(pid) && alert.action_taken === "suspended") {
       eligible.set(pid, alert.id);
     }
@@ -177,7 +187,7 @@ function eligibleAlerts() {
 function alertCard({ alert, triage_report }, eligible) {
   const { id } = alert;
   const process = processFor(alert.event);
-  const pid = process?.pid;
+  const pid = pidFor(alert.event);
   const severity = String(alert.severity).toLowerCase();
   const card = node("li", "alert-card");
   card.dataset.alertId = id;

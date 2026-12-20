@@ -129,7 +129,7 @@ fn scan(alerted: &mut HashMap<(u32, SocketAddr), Instant>) -> Result<Vec<Securit
         {
             alerted.insert((pid, destination), now);
             events.push(SecurityEvent::SuspiciousEgress {
-                process: process_context(process),
+                process: process_context(process, process.parent()),
                 destination,
             });
         }

@@ -130,6 +130,7 @@ mod tests {
             severity: ThreatSeverity::Critical,
             title: "Canary triggered".into(),
             event: SecurityEvent::CanaryTriggered {
+                locker_pid: None,
                 process: None,
                 path: "canary_sandbox/.canary_env".into(),
             },

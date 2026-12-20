@@ -9,7 +9,13 @@ use sentinel_core::ProcessController;
 
 pub struct UnixProcessController;
 
+mod file_locker;
+
 impl ProcessController for UnixProcessController {
+    fn find_file_locker_pid(&self, path: &std::path::Path) -> Option<u32> {
+        file_locker::find(path)
+    }
+
     fn suspend_process(&self, pid: u32) -> Result<()> {
         send_signal(pid, Signal::SIGSTOP)
     }
