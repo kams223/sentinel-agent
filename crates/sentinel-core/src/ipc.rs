@@ -8,6 +8,7 @@ pub const MAX_CHAT_QUESTION_BYTES: usize = 1000;
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum IpcRequest {
     Ping,
+    SetMode { audit_only: bool },
     GetRecentAlerts { limit: usize },
     AskSentinel { question: String },
     ResumePid { pid: u32 },

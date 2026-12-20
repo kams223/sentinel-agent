@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -84,7 +85,15 @@ async fn local_client_queries_alerts_and_controls_only_managed_pids() -> Result<
     processes.suspend(pid)?;
     processes.suspend(pid)?;
     processes.suspend(kill_pid)?;
-    let server = IpcServer::bind(endpoint, Arc::new(store), processes, false, None).await?;
+    let audit_only = Arc::new(AtomicBool::new(true));
+    let server = IpcServer::bind(
+        endpoint,
+        Arc::new(store),
+        processes,
+        Arc::clone(&audit_only),
+        None,
+    )
+    .await?;
     let server = tokio::spawn(server.run());
     #[cfg(unix)]
     let stream = tokio::net::UnixStream::connect(endpoint).await?;
@@ -92,7 +101,10 @@ async fn local_client_queries_alerts_and_controls_only_managed_pids() -> Result<
     let stream = tokio::net::windows::named_pipe::ClientOptions::new().open(endpoint)?;
     let mut client = Framed::new(stream, LinesCodec::new());
 
-    let pong = exchange(&mut client, json!({"cmd":"ping"})).await?;
+    let initial = exchange(&mut client, json!({"cmd":"ping"})).await?;
+    assert_eq!(initial["mode"], "audit_only");
+    let pong = exchange(&mut client, json!({"cmd":"set_mode","audit_only":false})).await?;
+    assert!(!audit_only.load(Ordering::SeqCst));
     assert_eq!(
         pong,
         json!({
@@ -124,6 +136,9 @@ async fn local_client_queries_alerts_and_controls_only_managed_pids() -> Result<
 
     let unmanaged = exchange(&mut client, json!({"cmd":"kill_pid","pid":0})).await?;
     assert_eq!(unmanaged["type"], "error");
+    let audit = exchange(&mut client, json!({"cmd":"set_mode","audit_only":true})).await?;
+    assert_eq!(audit["mode"], "audit_only");
+    assert!(audit_only.load(Ordering::SeqCst));
     let resumed = exchange(&mut client, json!({"cmd":"resume_pid","pid":pid})).await?;
     assert_eq!(resumed, json!({"type":"process_resumed","pid":pid}));
     let killed = exchange(&mut client, json!({"cmd":"kill_pid","pid":kill_pid})).await?;

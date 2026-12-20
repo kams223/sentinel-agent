@@ -1,5 +1,6 @@
 use std::io::{self, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -64,7 +65,7 @@ struct Args {
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
-    let audit_only = args.audit_only || !args.active_defense;
+    let audit_only = Arc::new(AtomicBool::new(args.audit_only || !args.active_defense));
     let analyzer = match BrainConfig::from_env() {
         Ok(config) if config.enabled => match ForensicAnalyzer::new(config) {
             Ok(analyzer) => Some(Arc::new(analyzer)),
@@ -85,7 +86,7 @@ async fn main() -> Result<()> {
         DEFAULT_ENDPOINT,
         Arc::clone(&store),
         Arc::clone(&processes),
-        audit_only,
+        Arc::clone(&audit_only),
         analyzer.clone(),
     )
     .await
@@ -130,7 +131,7 @@ async fn run_telemetry(
     store: Arc<AlertStore>,
     analyzer: Option<Arc<ForensicAnalyzer>>,
     processes: Arc<ManagedProcesses>,
-    audit_only: bool,
+    audit_only: Arc<AtomicBool>,
 ) -> Result<()> {
     while let Some(event) = rx.recv().await {
         let Some(severity @ (ThreatSeverity::High | ThreatSeverity::Critical)) =
@@ -162,7 +163,7 @@ async fn run_telemetry(
                 ("Prompt injection detected".into(), *pid)
             }
         };
-        let action_taken = match (audit_only, pid) {
+        let action_taken = match (audit_only.load(Ordering::SeqCst), pid) {
             (true, _) => "audit_only".into(),
             (false, None) => "pid_unavailable".into(),
             (false, Some(pid)) => match processes.suspend(pid) {

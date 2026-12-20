@@ -3,6 +3,10 @@ const list = document.querySelector("#alert-list");
 const empty = document.querySelector("#empty-state");
 const notice = document.querySelector("#feed-notice");
 const hideWindow = document.querySelector("#hide-window");
+const modePopover = document.querySelector("#mode-popover");
+const modeConfirm = document.querySelector("#mode-confirm");
+const modeCancel = document.querySelector("#mode-cancel");
+const modeFeedback = document.querySelector("#mode-feedback");
 const headings = {
   badge: document.querySelector("#mode-badge"),
   title: document.querySelector("#pulse-title"),
@@ -37,6 +41,8 @@ let statusError = "";
 let windowError = "";
 let confirming;
 let polling = false;
+let changingMode = false;
+let modeRevision = 0;
 let lastFeed;
 
 function node(tag, className, text) {
@@ -64,6 +70,13 @@ function renderPulse() {
   const [badge, title, detail] = modes[mode];
   panel.dataset.mode = mode;
   headings.badge.textContent = badge;
+  const connected = mode === "audit_only" || mode === "active_defense";
+  headings.badge.disabled = !connected || changingMode;
+  modeConfirm.disabled = !connected || changingMode;
+  modeConfirm.textContent = changingMode
+    ? "Switching…"
+    : mode === "audit_only" ? "Enable Active Defense" : "Switch to Audit Only";
+  if (!connected) closeModePopover(false);
   headings.title.textContent = title;
   headings.detail.textContent = statusError || detail;
   headings.total.textContent = formatCount(stats?.total_alerts);
@@ -150,7 +163,7 @@ function triageDetails(id, report) {
 
 function eligibleAlerts() {
   const eligible = new Map();
-  if (!feedReady || mode !== "active_defense") return eligible;
+  if (!feedReady || (mode !== "active_defense" && mode !== "audit_only")) return eligible;
   const suspended = new Set(stats?.suspended_pids ?? []);
   for (const { alert } of recent) {
     const pid = processFor(alert.event)?.pid;
@@ -278,13 +291,15 @@ async function runAction(id, pid, terminate) {
 }
 
 async function refresh() {
-  if (polling) return;
+  if (polling || changingMode) return;
   polling = true;
+  const revision = modeRevision;
   try {
     const [status, feed] = await Promise.allSettled([
       invoke("get_daemon_status"),
       invoke("fetch_recent_alerts", { limit: 20 }),
     ]);
+    if (revision !== modeRevision) return;
     const statusLive = status.status === "fulfilled" &&
       (status.value?.mode === "active_defense" || status.value?.mode === "audit_only");
     mode = statusLive ? status.value.mode : "offline";
@@ -307,6 +322,57 @@ async function refresh() {
     polling = false;
   }
 }
+
+function closeModePopover(restoreFocus) {
+  modePopover.hidden = true;
+  headings.badge.setAttribute("aria-expanded", "false");
+  if (restoreFocus && !headings.badge.disabled) headings.badge.focus();
+}
+
+headings.badge.addEventListener("click", () => {
+  if (!modePopover.hidden) {
+    closeModePopover(false);
+    return;
+  }
+  modeFeedback.hidden = true;
+  modePopover.hidden = false;
+  headings.badge.setAttribute("aria-expanded", "true");
+  modeCancel.focus();
+});
+modeCancel.addEventListener("click", () => closeModePopover(true));
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && !modePopover.hidden) closeModePopover(true);
+});
+
+modeConfirm.addEventListener("click", async () => {
+  if (changingMode || (mode !== "audit_only" && mode !== "active_defense")) return;
+  const auditOnly = mode === "active_defense";
+  changingMode = true;
+  modeRevision += 1;
+  modeFeedback.hidden = true;
+  renderPulse();
+  let succeeded = false;
+  try {
+    const status = await invoke("set_daemon_mode", { auditOnly });
+    if (status?.type !== "pong" || (status.mode !== "audit_only" && status.mode !== "active_defense")) {
+      throw new Error("Sentinel returned an unexpected protection mode.");
+    }
+    mode = status.mode;
+    stats = status.stats;
+    statusError = "";
+    succeeded = true;
+  } catch (error) {
+    modeFeedback.textContent = message(error);
+    modeFeedback.hidden = false;
+  } finally {
+    changingMode = false;
+    renderPulse();
+    renderFeed();
+    if (succeeded) closeModePopover(true);
+    else modeConfirm.focus();
+    void refresh();
+  }
+});
 
 hideWindow.addEventListener("click", async () => {
   try {

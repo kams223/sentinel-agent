@@ -10,7 +10,16 @@ struct TrayStatus(MenuItem<tauri::Wry>);
 
 #[tauri::command]
 async fn get_daemon_status(tray: State<'_, TrayStatus>) -> Result<Value, String> {
-    let result = ipc_client::send(IpcRequest::Ping).await;
+    status_command(IpcRequest::Ping, &tray).await
+}
+
+#[tauri::command]
+async fn set_daemon_mode(audit_only: bool, tray: State<'_, TrayStatus>) -> Result<Value, String> {
+    status_command(IpcRequest::SetMode { audit_only }, &tray).await
+}
+
+async fn status_command(request: IpcRequest, tray: &TrayStatus) -> Result<Value, String> {
+    let result = ipc_client::send(request).await;
     let (label, response) = match result {
         Ok(
             reply @ IpcResponse::Pong {
@@ -134,6 +143,7 @@ pub fn run() -> tauri::Result<()> {
         })
         .invoke_handler(tauri::generate_handler![
             get_daemon_status,
+            set_daemon_mode,
             fetch_recent_alerts,
             ask_sentinel,
             resume_suspended_process,

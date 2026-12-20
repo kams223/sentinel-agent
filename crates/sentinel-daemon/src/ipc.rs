@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, ensure, Context, Result};
@@ -98,7 +99,7 @@ pub struct IpcServer {
 struct State {
     store: Arc<AlertStore>,
     processes: Arc<ManagedProcesses>,
-    audit_only: bool,
+    audit_only: Arc<AtomicBool>,
     analyzer: Option<Arc<ForensicAnalyzer>>,
 }
 
@@ -107,7 +108,7 @@ impl IpcServer {
         endpoint: &str,
         store: Arc<AlertStore>,
         processes: Arc<ManagedProcesses>,
-        audit_only: bool,
+        audit_only: Arc<AtomicBool>,
         analyzer: Option<Arc<ForensicAnalyzer>>,
     ) -> Result<Self> {
         Ok(Self {
@@ -164,14 +165,24 @@ async fn serve_client(
 
 async fn dispatch(request: IpcRequest, state: &State) -> Result<IpcResponse> {
     match request {
-        IpcRequest::Ping => {
+        IpcRequest::Ping | IpcRequest::SetMode { .. } => {
             let store = Arc::clone(&state.store);
             let processes = Arc::clone(&state.processes);
             let stats =
                 task::spawn_blocking(move || processes.stats(store.count_alerts()?)).await??;
+            if let IpcRequest::SetMode { audit_only } = request {
+                let previous = state.audit_only.swap(audit_only, Ordering::SeqCst);
+                if previous != audit_only {
+                    eprintln!(
+                        "protection mode changed from {} to {}",
+                        mode_name(previous),
+                        mode_name(audit_only)
+                    );
+                }
+            }
             Ok(IpcResponse::Pong {
                 status: "running".into(),
-                mode: if state.audit_only {
+                mode: if state.audit_only.load(Ordering::SeqCst) {
                     DaemonMode::AuditOnly
                 } else {
                     DaemonMode::ActiveDefense
@@ -200,11 +211,7 @@ async fn dispatch(request: IpcRequest, state: &State) -> Result<IpcResponse> {
                 .context("Ask Sentinel is disabled")?;
             let store = Arc::clone(&state.store);
             let alerts = task::spawn_blocking(move || store.get_recent_alerts(10)).await??;
-            let mode = if state.audit_only {
-                "audit_only"
-            } else {
-                "active_defense"
-            };
+            let mode = mode_name(state.audit_only.load(Ordering::SeqCst));
             let answer = analyzer.chat_with_context(question, &alerts, mode).await?;
             Ok(IpcResponse::ChatReply { answer })
         }
@@ -218,6 +225,14 @@ async fn dispatch(request: IpcRequest, state: &State) -> Result<IpcResponse> {
                 Ok(IpcResponse::ProcessResumed { pid })
             }
         }
+    }
+}
+
+fn mode_name(audit_only: bool) -> &'static str {
+    if audit_only {
+        "audit_only"
+    } else {
+        "active_defense"
     }
 }
 

@@ -14,10 +14,22 @@
           <span class="status-orb" aria-hidden="true"></span>
           <h1 data-tauri-drag-region>Sentinel</h1>
         </div>
-        <span class="mode-badge" id="mode-badge" data-tauri-drag-region>Connecting</span>
+        <button class="mode-badge" id="mode-badge" type="button" aria-controls="mode-popover" aria-expanded="false" disabled>Connecting</button>
         <button class="tray-button" type="button" id="hide-window" aria-label="Minimize to tray" title="Minimize to tray">
           <span aria-hidden="true"></span>
         </button>
+        <section class="mode-popover" id="mode-popover" aria-labelledby="mode-popover-title" hidden>
+          <h2 id="mode-popover-title">Protection mode</h2>
+          <dl>
+            <div><dt>Audit Only</dt><dd>Records alerts and runs triage. Processes continue running.</dd></div>
+            <div><dt>Active Defense</dt><dd>Automatically suspends offending processes for High and Critical alerts when a PID is known.</dd></div>
+          </dl>
+          <p id="mode-feedback" role="status" hidden></p>
+          <div class="mode-actions">
+            <button id="mode-cancel" type="button">Cancel</button>
+            <button id="mode-confirm" type="button">Switch mode</button>
+          </div>
+        </section>
       </header>
       <section class="pulse" aria-labelledby="pulse-title">
         <div class="pulse-copy" aria-live="polite">

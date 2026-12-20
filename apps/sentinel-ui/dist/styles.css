@@ -35,6 +35,8 @@ button:disabled { cursor: wait; opacity: .6; }
 [data-mode="offline"] { --signal: #df929a; --signal-rgb: 223, 146, 154; }
 
 .titlebar {
+  position: relative;
+  z-index: 2;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -66,6 +68,30 @@ button:disabled { cursor: wait; opacity: .6; }
   font-weight: 650;
   white-space: nowrap;
 }
+.mode-badge:hover:not(:disabled) { background: rgba(var(--signal-rgb), .17); }
+
+.mode-popover {
+  position: absolute;
+  top: calc(100% + 5px);
+  right: 12px;
+  width: min(300px, calc(100% - 24px));
+  padding: 12px;
+  border: 1px solid #435564;
+  border-radius: 12px;
+  background: rgba(23, 33, 44, .97);
+  box-shadow: 0 10px 26px #05080db0;
+  backdrop-filter: blur(20px);
+  user-select: text;
+}
+.mode-popover h2 { margin: 0 0 8px; font-size: 13px; }
+.mode-popover dl { margin: 0; display: grid; gap: 7px; }
+.mode-popover dt { margin-bottom: 2px; font-size: 11px; font-weight: 650; }
+.mode-popover dd { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.45; }
+#mode-feedback { margin: 7px 0 0; color: #efb7bc; font-size: 11px; line-height: 1.4; }
+.mode-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 10px; }
+.mode-actions button { padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px; background: #24313e; color: #e8f0fa; font-size: 11px; }
+#mode-confirm { border-color: #507e73; background: #244742; color: #e2fff4; }
+.mode-actions button:hover:not(:disabled) { filter: brightness(1.15); }
 
 .tray-button {
   display: grid;
