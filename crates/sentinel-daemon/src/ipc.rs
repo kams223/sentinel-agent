@@ -1,6 +1,8 @@
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 
 use anyhow::{anyhow, ensure, Context, Result};
 use futures_util::{SinkExt, StreamExt};
@@ -8,7 +10,10 @@ use sentinel_brain::ForensicAnalyzer;
 use sentinel_core::ipc::{
     DaemonMode, DaemonStats, IpcRequest, IpcResponse, MAX_CHAT_QUESTION_BYTES,
 };
-use sentinel_core::ProcessController;
+use sentinel_core::{
+    inspect_file, inspect_url, Alert, InspectionVerdict, ProcessController, SecurityEvent,
+    ThreatSeverity, MAX_INSPECTION_TARGET_BYTES,
+};
 use sentinel_store::AlertStore;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::task::{self, JoinSet};
@@ -101,6 +106,7 @@ struct State {
     processes: Arc<ManagedProcesses>,
     audit_only: Arc<AtomicBool>,
     analyzer: Option<Arc<ForensicAnalyzer>>,
+    inspections: tokio::sync::Semaphore,
 }
 
 impl IpcServer {
@@ -118,6 +124,7 @@ impl IpcServer {
                 processes,
                 audit_only,
                 analyzer,
+                inspections: tokio::sync::Semaphore::new(2),
             }),
         })
     }
@@ -142,7 +149,7 @@ async fn serve_client(
     stream: impl AsyncRead + AsyncWrite + Unpin,
     state: Arc<State>,
 ) -> Result<()> {
-    let mut lines = Framed::new(stream, LinesCodec::new_with_max_length(4096));
+    let mut lines = Framed::new(stream, LinesCodec::new_with_max_length(32 * 1024));
     while let Some(line) = lines.next().await {
         let response = match line {
             Ok(line) => match serde_json::from_str(&line) {
@@ -215,6 +222,9 @@ async fn dispatch(request: IpcRequest, state: &State) -> Result<IpcResponse> {
             let answer = analyzer.chat_with_context(question, &alerts, mode).await?;
             Ok(IpcResponse::ChatReply { answer })
         }
+        IpcRequest::InspectTarget { target, is_file } => {
+            inspect_target(target, is_file, state).await
+        }
         IpcRequest::ResumePid { pid } | IpcRequest::KillPid { pid } => {
             let kill = matches!(request, IpcRequest::KillPid { .. });
             let processes = Arc::clone(&state.processes);
@@ -226,6 +236,62 @@ async fn dispatch(request: IpcRequest, state: &State) -> Result<IpcResponse> {
             }
         }
     }
+}
+
+async fn inspect_target(target: String, is_file: bool, state: &State) -> Result<IpcResponse> {
+    ensure!(
+        !target.trim().is_empty()
+            && target.len() <= MAX_INSPECTION_TARGET_BYTES
+            && !target.chars().any(char::is_control),
+        "Enter a valid URL or local file path"
+    );
+    let permit = state
+        .inspections
+        .try_acquire()
+        .context("Sentinel is already inspecting two artifacts")?;
+    let mut report = if is_file {
+        let path = Path::new(&target);
+        ensure!(path.is_absolute(), "Select an absolute local file path");
+        #[cfg(windows)]
+        ensure!(
+            matches!(path.components().next(), Some(std::path::Component::Prefix(prefix))
+                if matches!(prefix.kind(), std::path::Prefix::Disk(_)))
+                && !target[2..].contains(':'),
+            "Select a regular file on a local drive"
+        );
+        task::spawn_blocking(move || inspect_file(Path::new(&target))).await??
+    } else {
+        inspect_url(&target)
+    };
+
+    if report.verdict == InspectionVerdict::Dangerous {
+        let store = Arc::clone(&state.store);
+        let mut evidence = report.clone();
+        evidence.target = "[REDACTED]".into();
+        let alert = Alert {
+            id: uuid::Uuid::new_v4().to_string(),
+            timestamp: SystemTime::now(),
+            severity: ThreatSeverity::High,
+            title: "High-risk artifact inspected".into(),
+            event: SecurityEvent::ArtifactInspected { report: evidence },
+            action_taken: Some("static_inspection_only".into()),
+        };
+        task::spawn_blocking(move || store.insert_alert(&alert)).await??;
+    }
+    if let Some(analyzer) = &state.analyzer {
+        match tokio::time::timeout(
+            Duration::from_secs(10),
+            analyzer.summarize_artifact(&report),
+        )
+        .await
+        {
+            Ok(Ok(summary)) => report.ai_summary = Some(summary),
+            Ok(Err(error)) => eprintln!("warning: artifact AI advice unavailable: {error:#}"),
+            Err(_) => eprintln!("warning: artifact AI advice timed out"),
+        }
+    }
+    drop(permit);
+    Ok(IpcResponse::ArtifactReportResult(report))
 }
 
 fn mode_name(audit_only: bool) -> &'static str {

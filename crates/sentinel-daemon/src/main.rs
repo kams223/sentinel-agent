@@ -215,7 +215,9 @@ async fn run_telemetry(
                 let title = format!("Suspicious outbound TCP activity to {destination}");
                 (title, Some(process.pid))
             }
-            SecurityEvent::ProcessSpawned { .. } => continue,
+            SecurityEvent::ProcessSpawned { .. } | SecurityEvent::ArtifactInspected { .. } => {
+                continue
+            }
             SecurityEvent::PromptInjectionDetected { pid, .. } => {
                 ("Prompt injection detected".into(), *pid)
             }

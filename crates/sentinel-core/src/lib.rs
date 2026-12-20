@@ -12,3 +12,6 @@ pub use rules::{
 };
 pub use traits::{ProcessController, TelemetryProvider};
 pub use triage::TriageReport;
+
+pub mod inspector;
+pub use inspector::*;

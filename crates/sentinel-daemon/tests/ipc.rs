@@ -163,6 +163,29 @@ async fn local_client_queries_alerts_and_controls_only_managed_pids() -> Result<
         ]
     );
 
+    let inspection = exchange(
+        &mut client,
+        json!({"cmd":"inspect_target","target":"https://example.com:secret@127.0.0.1","is_file":false}),
+    ).await?;
+    assert_eq!(inspection["type"], "artifact_report_result");
+    assert_eq!(inspection["verdict"], "dangerous");
+    assert!(inspection["ai_summary"].is_null());
+    let recent = exchange(&mut client, json!({"cmd":"get_recent_alerts","limit":20})).await?;
+    let artifact = &recent["alerts"][0]["alert"]["event"]["ArtifactInspected"]["report"];
+    assert_eq!(artifact["target"], "[REDACTED]");
+    assert_eq!(artifact["verdict"], "dangerous");
+
+    let fixture = directory.path().join("report.pdf.exe");
+    std::fs::write(&fixture, b"MZ\0\0")?;
+    let file_report = exchange(
+        &mut client,
+        json!({"cmd":"inspect_target","target":fixture,"is_file":true}),
+    )
+    .await?;
+    assert_eq!(file_report["verdict"], "dangerous");
+    assert_eq!(file_report["artifact_type"], "file");
+    assert_eq!(file_report["sha256"].as_str().map(str::len), Some(64));
+
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());
     #[cfg(unix)]

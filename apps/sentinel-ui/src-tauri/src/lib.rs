@@ -60,6 +60,12 @@ async fn resume_suspended_process(pid: u32) -> Result<Value, String> {
 }
 
 #[tauri::command]
+async fn inspect_artifact(target: String, is_file: bool) -> Result<Value, String> {
+    let response = ipc_client::send(IpcRequest::InspectTarget { target, is_file }).await?;
+    serde_json::to_value(response).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 async fn ask_sentinel(question: String) -> Result<Value, String> {
     let question = question.trim();
     if question.is_empty()
@@ -146,6 +152,7 @@ pub fn run() -> tauri::Result<()> {
             set_daemon_mode,
             fetch_recent_alerts,
             ask_sentinel,
+            inspect_artifact,
             resume_suspended_process,
             kill_suspended_process
         ])

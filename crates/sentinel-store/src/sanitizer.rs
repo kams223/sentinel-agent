@@ -51,6 +51,14 @@ fn sanitize_with_home(alert: &Alert, home: Option<&Path>) -> Alert {
     sanitized.title = clean(&sanitized.title);
     sanitized.action_taken = sanitized.action_taken.as_deref().map(clean);
     match &mut sanitized.event {
+        SecurityEvent::ArtifactInspected { report } => {
+            report.target = REDACTED.into();
+            report.sha256 = None;
+            report.ai_summary = None;
+            for finding in &mut report.findings {
+                *finding = clean(finding);
+            }
+        }
         SecurityEvent::PromptInjectionDetected {
             source,
             matched_pattern,

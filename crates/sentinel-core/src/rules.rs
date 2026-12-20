@@ -248,7 +248,7 @@ pub fn evaluate_event(event: &SecurityEvent) -> Option<ThreatSeverity> {
                 ThreatSeverity::High
             })
         }
-        SecurityEvent::ProcessSpawned { .. } => None,
+        SecurityEvent::ProcessSpawned { .. } | SecurityEvent::ArtifactInspected { .. } => None,
     }
 }
 

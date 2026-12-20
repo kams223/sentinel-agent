@@ -8,3 +8,6 @@ anyhow.workspace = true
 async-trait.workspace = true
 serde.workspace = true
 tokio.workspace = true
+regex = "1"
+sha2 = "0.10"
+url = "2"

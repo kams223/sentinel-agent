@@ -12,6 +12,8 @@ const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 pub async fn send(request: IpcRequest) -> Result<IpcResponse, String> {
     let reply_timeout = if matches!(&request, IpcRequest::AskSentinel { .. }) {
         CHAT_TIMEOUT
+    } else if matches!(&request, IpcRequest::InspectTarget { .. }) {
+        Duration::from_secs(20)
     } else {
         REQUEST_TIMEOUT
     };

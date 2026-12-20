@@ -185,3 +185,30 @@ fn rejects_out_of_range_risk_score() {
     });
     assert!(parse_report(&report.to_string()).is_err());
 }
+
+#[tokio::test]
+async fn artifact_advice_uses_findings_without_sending_the_target() -> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let analyzer = ForensicAnalyzer::with_timeout(config(&listener)?, Duration::from_secs(3))?;
+    let server = tokio::spawn(serve_completion(
+        listener,
+        "```text\nVerify the sender before proceeding. The destination looks deceptive.\n```"
+            .into(),
+    ));
+    let report = sentinel_core::inspect_url("https://private-token@127.0.0.1/document");
+    let summary = analyzer.summarize_artifact(&report).await?;
+    let request = timeout(Duration::from_secs(4), server).await???;
+    let evidence = request["messages"][1]["content"]
+        .as_str()
+        .context("missing inspection evidence")?;
+    let details: serde_json::Value = serde_json::from_str(evidence)?;
+    assert_eq!(details["verdict"], "dangerous");
+    assert_eq!(details["findings"].as_array().map(Vec::len), Some(2));
+    assert!(!evidence.contains("private-token"));
+    assert!(!evidence.contains("127.0.0.1"));
+    assert_eq!(
+        summary,
+        "Verify the sender before proceeding. The destination looks deceptive."
+    );
+    Ok(())
+}

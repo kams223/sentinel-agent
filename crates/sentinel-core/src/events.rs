@@ -4,6 +4,8 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
+use crate::ArtifactReport;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ThreatSeverity {
     Info,
@@ -24,6 +26,9 @@ pub struct ProcessContext {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum SecurityEvent {
+    ArtifactInspected {
+        report: ArtifactReport,
+    },
     ProcessSpawned {
         process: ProcessContext,
     },

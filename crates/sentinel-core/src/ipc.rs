@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{Alert, TriageReport};
+use crate::{Alert, ArtifactReport, TriageReport};
 
 pub const MAX_CHAT_QUESTION_BYTES: usize = 1000;
 
@@ -11,6 +11,7 @@ pub enum IpcRequest {
     SetMode { audit_only: bool },
     GetRecentAlerts { limit: usize },
     AskSentinel { question: String },
+    InspectTarget { target: String, is_file: bool },
     ResumePid { pid: u32 },
     KillPid { pid: u32 },
 }
@@ -57,6 +58,7 @@ pub enum IpcResponse {
     ChatReply {
         answer: String,
     },
+    ArtifactReportResult(ArtifactReport),
     Error {
         message: String,
     },

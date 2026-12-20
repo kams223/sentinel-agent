@@ -191,7 +191,8 @@ function alertCard({ alert, triage_report }, eligible) {
   card.append(meta, node("h3", "alert-title", alert.title));
   const context = contextFor(alert.event, process);
   if (context) card.append(node("p", "alert-context", context));
-  card.append(triageDetails(id, triage_report));
+  const inspection = alert.event?.ArtifactInspected?.report;
+  card.append(inspection ? inspectionCard(inspection, false) : triageDetails(id, triage_report));
 
   const result = resolved.get(id);
   const error = actionErrors.get(id);
@@ -433,9 +434,86 @@ async function ask(question) {
   }
 }
 
+function inspectionCard(report, showTarget = true) {
+  const card = node("article", "artifact-inspection");
+  const heading = node("div", "artifact-heading");
+  const verdicts = { safe: "Safe", suspicious: "Suspicious", dangerous: "Dangerous" };
+  const verdict = node("span", "artifact-verdict", verdicts[report.verdict] || "Unknown");
+  verdict.dataset.verdict = report.verdict;
+  heading.append(node("strong", "", "Artifact inspection"), verdict);
+  card.append(heading, node("p", "artifact-score", "Static risk score " + report.risk_score + "/100"));
+  if (showTarget) card.append(node("p", "artifact-target", report.target));
+  if (report.sha256) card.append(detailLine("SHA-256", report.sha256));
+  if (report.findings?.length) {
+    const findings = node("ul", "artifact-findings");
+    for (const finding of report.findings) findings.append(node("li", "", finding));
+    card.append(findings);
+  } else {
+    card.append(node("p", "", "No static indicators found. This check cannot establish that an artifact is safe."));
+  }
+  if (report.ai_summary) card.append(detailLine("AI advice", report.ai_summary));
+  else if (showTarget) card.append(node("p", "artifact-score", "AI advice unavailable."));
+  return card;
+}
+
+async function inspectArtifact(target, isFile) {
+  chatDrawer.hidden = false;
+  chatDrawer.open = true;
+  const pending = node("p", "chat-message chat-thinking", "Inspecting " + (isFile ? "file" : "link") + "…");
+  chatThread.append(pending);
+  scrollChat();
+  try {
+    const report = await invoke("inspect_artifact", { target, isFile });
+    if (report?.type !== "artifact_report_result") {
+      throw new Error("Sentinel returned an unexpected inspection response.");
+    }
+    pending.replaceWith(inspectionCard(report));
+    void refresh();
+  } catch (error) {
+    pending.replaceWith(node("p", "chat-message chat-error", message(error)));
+  }
+  scrollChat();
+}
+
+function pastedLink(text) {
+  const trimmed = text.trim();
+  if (/^https?:\/\/\S+$/i.test(trimmed)) return trimmed;
+  return trimmed.match(/https?:\/\/[^\s<>"']+/i)?.[0].replace(/[.,;!?)]*$/, "");
+}
+
+chatInput.addEventListener("paste", event => {
+  const text = event.clipboardData?.getData("text") || "";
+  const link = pastedLink(text);
+  if (!link) return;
+  // Keep a link-only paste out of the chat message.
+  if (link === text.trim()) event.preventDefault();
+  void inspectArtifact(link, false);
+});
+
+const webview = window.__TAURI__?.webview?.getCurrentWebview();
+if (webview) {
+  webview.onDragDropEvent(async ({ payload }) => {
+    panel.classList.toggle("artifact-drop-active", payload.type === "enter" || payload.type === "over");
+    if (payload.type === "drop") {
+      for (const target of payload.paths) await inspectArtifact(target, true);
+    }
+  }).catch(error => {
+    const hint = document.querySelector(".sandbox-hint");
+    hint.textContent = "File drop unavailable. Paste a link to inspect it.";
+    console.warn(message(error));
+  });
+}
+
 chatForm.addEventListener("submit", event => {
   event.preventDefault();
-  void ask(chatInput.value);
+  const text = chatInput.value.trim();
+  const link = pastedLink(text);
+  if (link && link === text) {
+    chatInput.value = "";
+    void inspectArtifact(link, false);
+  } else {
+    void ask(text);
+  }
 });
 for (const chip of chatSuggestions) {
   chip.addEventListener("click", () => void ask(chip.textContent));

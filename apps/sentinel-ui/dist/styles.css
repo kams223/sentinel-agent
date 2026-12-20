@@ -299,3 +299,15 @@ button:disabled { cursor: wait; opacity: .6; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; }
 }
+
+.sandbox-hint { margin: 0 0 5px; color: var(--muted); font-size: 11px; }
+.artifact-drop-active { outline: 2px solid #74d7c5; outline-offset: -3px; }
+.artifact-inspection { margin: 4px 0; padding: 8px 9px; border: 1px solid var(--line); border-radius: 9px; background: rgba(12, 18, 27, .65); font-size: 12px; overflow-wrap: anywhere; }
+.artifact-inspection p { margin: 4px 0; }
+.artifact-heading { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.artifact-verdict { padding: 2px 6px; border-radius: 999px; font-size: 10px; background: #243344; }
+.artifact-verdict[data-verdict="safe"] { color: #a1e8c6; background: #193c35; }
+.artifact-verdict[data-verdict="suspicious"] { color: #ffe0a4; background: #4d3a23; }
+.artifact-verdict[data-verdict="dangerous"] { color: #ffbfc4; background: #502930; }
+.artifact-score, .artifact-target { color: var(--muted); }
+.artifact-findings { margin: 5px 0; padding-inline-start: 16px; }
