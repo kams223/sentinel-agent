@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
-use clap::Parser;
+use clap::{Parser, Subcommand};
+
+mod service;
 use sentinel_brain::{BrainConfig, ForensicAnalyzer};
 use sentinel_canary::CanaryManager;
 use sentinel_core::{evaluate_event, Alert, SecurityEvent, TelemetryProvider, ThreatSeverity};
@@ -60,11 +62,66 @@ struct Args {
     /// Interval between process snapshots in milliseconds.
     #[arg(long, default_value_t = DEFAULT_POLL_INTERVAL.as_millis() as u64, value_parser = clap::value_parser!(u64).range(1..))]
     process_poll_ms: u64,
+
+    #[command(subcommand)]
+    command: Option<ServiceCommand>,
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+#[derive(Subcommand)]
+enum ServiceCommand {
+    /// Register and start the native background service.
+    InstallService,
+    /// Stop and unregister the native background service.
+    UninstallService,
+    /// Show the native service manager's status.
+    ServiceStatus,
+    #[cfg(windows)]
+    #[command(hide = true)]
+    RunService,
+}
+
+fn main() -> Result<()> {
     let args = Args::parse();
+    match args.command {
+        Some(ServiceCommand::InstallService) => service::install(),
+        Some(ServiceCommand::UninstallService) => service::uninstall(),
+        Some(ServiceCommand::ServiceStatus) => service::status(),
+        #[cfg(windows)]
+        Some(ServiceCommand::RunService) => sentinel_os_windows::service::dispatch(|stop| {
+            runtime()?.block_on(run_daemon(Args::try_parse()?, async move {
+                stop.await.context("service shutdown channel closed")
+            }))
+        }),
+        None => runtime()?.block_on(run_daemon(args, foreground_shutdown())),
+    }
+}
+
+fn runtime() -> Result<tokio::runtime::Runtime> {
+    Ok(tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?)
+}
+
+async fn foreground_shutdown() -> Result<()> {
+    #[cfg(unix)]
+    {
+        let mut terminate = signal::unix::signal(signal::unix::SignalKind::terminate())
+            .context("could not listen for SIGTERM")?;
+        tokio::select! {
+            result = signal::ctrl_c() => result.context("could not listen for Ctrl+C"),
+            _ = terminate.recv() => Ok(()),
+        }
+    }
+    #[cfg(windows)]
+    signal::ctrl_c()
+        .await
+        .context("could not listen for Ctrl+C")
+}
+
+async fn run_daemon(
+    args: Args,
+    shutdown: impl std::future::Future<Output = Result<()>>,
+) -> Result<()> {
     let audit_only = Arc::new(AtomicBool::new(args.audit_only || !args.active_defense));
     let analyzer = match BrainConfig::from_env() {
         Ok(config) if config.enabled => match ForensicAnalyzer::new(config) {
@@ -117,7 +174,7 @@ async fn main() -> Result<()> {
         });
     }
     tokio::select! {
-        result = signal::ctrl_c() => result.context("could not listen for Ctrl+C"),
+        result = shutdown => result,
         result = ipc.run() => result.context("local IPC server failed"),
         result = monitor.start_stream(process_tx) => result.context("process telemetry monitor failed"),
         result = network_monitor.start_stream(network_tx) => result.context("network telemetry monitor failed"),

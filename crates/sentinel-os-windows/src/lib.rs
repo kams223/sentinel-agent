@@ -121,3 +121,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(target_os = "windows")]
+pub mod service;

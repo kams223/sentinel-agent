@@ -2,3 +2,4 @@
 *.db
 *.sock
 canary_sandbox/
+/dist/

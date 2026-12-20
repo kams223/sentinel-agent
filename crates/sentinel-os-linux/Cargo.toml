@@ -6,4 +6,4 @@ edition.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 anyhow.workspace = true
 sentinel-core = { path = "../sentinel-core" }
-nix = { version = "0.30", features = ["process", "signal"] }
+nix = { version = "0.30", features = ["process", "signal", "user"] }
