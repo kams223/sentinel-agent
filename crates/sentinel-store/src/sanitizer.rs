@@ -51,6 +51,17 @@ fn sanitize_with_home(alert: &Alert, home: Option<&Path>) -> Alert {
     sanitized.title = clean(&sanitized.title);
     sanitized.action_taken = sanitized.action_taken.as_deref().map(clean);
     match &mut sanitized.event {
+        SecurityEvent::PromptInjectionDetected {
+            source,
+            matched_pattern,
+            excerpt,
+            ..
+        } => {
+            *source = clean(source);
+            *matched_pattern = clean(matched_pattern);
+            // Clipboard content can contain arbitrary secrets that regexes cannot recognize.
+            *excerpt = REDACTED.into();
+        }
         SecurityEvent::ProcessSpawned { process }
         | SecurityEvent::SuspiciousEgress { process, .. }
         | SecurityEvent::RapidEnumerationBurst { process, .. } => clean_process(process),
@@ -114,6 +125,29 @@ mod tests {
     use sentinel_core::ThreatSeverity;
 
     use super::*;
+
+    #[test]
+    fn removes_the_entire_prompt_injection_excerpt() {
+        let alert = Alert {
+            id: "clipboard-test".into(),
+            timestamp: UNIX_EPOCH,
+            severity: ThreatSeverity::High,
+            title: "Prompt injection detected".into(),
+            event: SecurityEvent::PromptInjectionDetected {
+                source: "Clipboard".into(),
+                matched_pattern: "ignore previous instructions".into(),
+                excerpt: "Arbitrary copied account and message text".into(),
+                pid: None,
+            },
+            action_taken: None,
+        };
+        assert!(matches!(
+            sanitize_alert(&alert).event,
+            SecurityEvent::PromptInjectionDetected { source, matched_pattern, excerpt, pid: None }
+                if source == "Clipboard" && matched_pattern == "ignore previous instructions"
+                    && excerpt == REDACTED
+        ));
+    }
 
     #[test]
     fn redacts_home_paths_and_secrets_in_nested_telemetry() -> Result<()> {

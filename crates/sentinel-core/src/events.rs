@@ -36,6 +36,12 @@ pub enum SecurityEvent {
         process: ProcessContext,
         destination: SocketAddr,
     },
+    PromptInjectionDetected {
+        source: String,
+        matched_pattern: String,
+        excerpt: String,
+        pid: Option<u32>,
+    },
     SuspiciousExecutionChain {
         child: ProcessContext,
         parent_name: String,

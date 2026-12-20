@@ -1,7 +1,9 @@
 //! Polls the operating system's process table for behavioral telemetry.
 
+mod clipboard_guard;
 mod network;
 
+pub use clipboard_guard::ClipboardGuardMonitor;
 pub use network::NetworkTelemetryMonitor;
 
 use std::collections::HashMap;

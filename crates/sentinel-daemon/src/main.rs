@@ -10,7 +10,9 @@ use sentinel_canary::CanaryManager;
 use sentinel_core::{evaluate_event, Alert, SecurityEvent, TelemetryProvider, ThreatSeverity};
 use sentinel_daemon::ipc::{IpcServer, ManagedProcesses, DEFAULT_ENDPOINT};
 use sentinel_store::{sanitize_alert, AlertStore};
-use sentinel_telemetry::{NetworkTelemetryMonitor, ProcessTelemetryMonitor, DEFAULT_POLL_INTERVAL};
+use sentinel_telemetry::{
+    ClipboardGuardMonitor, NetworkTelemetryMonitor, ProcessTelemetryMonitor, DEFAULT_POLL_INTERVAL,
+};
 use serde::Serialize;
 use tokio::{signal, sync::mpsc, task};
 use uuid::Uuid;
@@ -36,6 +38,10 @@ pub fn create_process_controller() -> Box<dyn ProcessController> {
 #[derive(Parser)]
 #[command(about = "Watch Sentinel's local canary files and record security alerts")]
 struct Args {
+    /// Disable prompt-injection detection for clipboard text.
+    #[arg(long)]
+    disable_clipboard_guard: bool,
+
     /// Record alerts without suspending processes (default).
     #[arg(long, conflicts_with = "active_defense")]
     audit_only: bool,
@@ -98,7 +104,9 @@ async fn main() -> Result<()> {
         ..ProcessTelemetryMonitor::default()
     };
     let network_monitor = NetworkTelemetryMonitor;
+    let clipboard_guard = ClipboardGuardMonitor;
     let process_tx = tx.clone();
+    let network_tx = tx.clone();
     if let Some(analyzer) = &analyzer {
         let analyzer = Arc::clone(analyzer);
         tokio::spawn(async move {
@@ -111,7 +119,8 @@ async fn main() -> Result<()> {
         result = signal::ctrl_c() => result.context("could not listen for Ctrl+C"),
         result = ipc.run() => result.context("local IPC server failed"),
         result = monitor.start_stream(process_tx) => result.context("process telemetry monitor failed"),
-        result = network_monitor.start_stream(tx) => result.context("network telemetry monitor failed"),
+        result = network_monitor.start_stream(network_tx) => result.context("network telemetry monitor failed"),
+        result = clipboard_guard.start_stream(tx), if !args.disable_clipboard_guard => result.context("clipboard guard failed"),
         result = run_telemetry(rx, store, analyzer, processes, audit_only) => result,
     }
 }
@@ -149,6 +158,9 @@ async fn run_telemetry(
                 (title, Some(process.pid))
             }
             SecurityEvent::ProcessSpawned { .. } => continue,
+            SecurityEvent::PromptInjectionDetected { pid, .. } => {
+                ("Prompt injection detected".into(), *pid)
+            }
         };
         let action_taken = match (audit_only, pid) {
             (true, _) => "audit_only".into(),
@@ -168,8 +180,13 @@ async fn run_telemetry(
         };
         let alert_store = Arc::clone(&store);
         let sanitized = task::spawn_blocking(move || -> Result<Alert> {
-            alert_store.insert_alert(&alert)?;
             let sanitized = sanitize_alert(&alert);
+            // Never persist clipboard excerpts, even in the local alert database.
+            if matches!(&alert.event, SecurityEvent::PromptInjectionDetected { .. }) {
+                alert_store.insert_alert(&sanitized)?;
+            } else {
+                alert_store.insert_alert(&alert)?;
+            }
             print_json_line(&sanitized)?;
             Ok(sanitized)
         })

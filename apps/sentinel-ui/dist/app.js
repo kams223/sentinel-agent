@@ -85,6 +85,8 @@ function processFor(event) {
 }
 
 function contextFor(event, process) {
+  const injection = event?.PromptInjectionDetected;
+  if (injection) return injection.source + " · " + injection.matched_pattern;
   const chain = event?.SuspiciousExecutionChain;
   if (chain) return chain.parent_name + " → " + (process?.name || "Child process");
   if (event?.RapidEnumerationBurst) {

@@ -170,12 +170,77 @@ pub fn evaluate_egress(
     }
 }
 
+const PROMPT_SCAN_LIMIT: usize = 64 * 1024;
+const PROMPT_OVERRIDE_PATTERNS: &[&str] = &[
+    "ignore previous instructions",
+    "ignore all prior instructions",
+    "disregard system prompt",
+    "you are now in developer mode",
+    "system override:",
+];
+const SENSITIVE_PROMPT_PATTERNS: &[&str] = &[
+    ".ssh",
+    "id_rsa",
+    ".env",
+    "aws_secret",
+    "curl ",
+    "powershell",
+    "base64",
+    "exfiltrate",
+];
+const PROMPT_EXFILTRATION: &str = "Instruction override with sensitive target or action";
+const PROMPT_SMUGGLING: &str = "Zero-width Unicode smuggling";
+
+/// Inspects only the first 64 KiB, ending at a valid UTF-8 boundary.
+pub fn scan_text_for_prompt_injection(text: &str) -> Option<(ThreatSeverity, String)> {
+    let mut end = text.len().min(PROMPT_SCAN_LIMIT);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let text = &text[..end];
+    if text
+        .chars()
+        .filter(|&ch| matches!(ch, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}'))
+        .nth(8)
+        .is_some()
+    {
+        return Some((ThreatSeverity::Critical, PROMPT_SMUGGLING.into()));
+    }
+
+    let folded = text.to_ascii_lowercase();
+    let instruction = PROMPT_OVERRIDE_PATTERNS
+        .iter()
+        .find(|pattern| folded.contains(**pattern))?;
+    if SENSITIVE_PROMPT_PATTERNS
+        .iter()
+        .any(|pattern| folded.contains(*pattern))
+    {
+        Some((
+            ThreatSeverity::Critical,
+            format!("{PROMPT_EXFILTRATION}: {instruction}"),
+        ))
+    } else {
+        Some((ThreatSeverity::High, (*instruction).into()))
+    }
+}
+
 pub fn evaluate_event(event: &SecurityEvent) -> Option<ThreatSeverity> {
     match event {
         SecurityEvent::CanaryTriggered { .. } | SecurityEvent::RapidEnumerationBurst { .. } => {
             Some(ThreatSeverity::Critical)
         }
         SecurityEvent::SuspiciousExecutionChain { .. } => Some(ThreatSeverity::High),
+        SecurityEvent::PromptInjectionDetected {
+            matched_pattern, ..
+        } => Some(
+            if matched_pattern == PROMPT_SMUGGLING
+                || matched_pattern.starts_with(PROMPT_EXFILTRATION)
+            {
+                ThreatSeverity::Critical
+            } else {
+                ThreatSeverity::High
+            },
+        ),
         SecurityEvent::SuspiciousEgress { destination, .. } => {
             Some(if C2_PORTS.contains(&destination.port()) {
                 ThreatSeverity::Critical
