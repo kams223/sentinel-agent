@@ -166,3 +166,18 @@ Deploy current IP and domain intelligence through custom files.
 [CISA LockBit advisory](https://www.cisa.gov/sites/default/files/2023-11/aa23-325a_lockbit_3.0_ransomware_affiliates_exploit_cve-2023-4966_citrix_bleed_vulnerability_0.pdf#page=14)
 [Windows Firewall command reference](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netsh-advfirewall)
 [PF configuration reference](https://man.freebsd.org/cgi/man.cgi?manpath=macOS+26.7&query=pf.conf&sektion=5)
+
+## Process telemetry
+
+The companion shows the active process telemetry backend in Security Pulse.
+Windows first attempts the Microsoft Kernel Process ETW provider. Linux
+first attempts the kernel process connector, which requires kernel connector
+support and appropriate privileges, typically CAP_NET_ADMIN. If a native
+subscription cannot start or stops, Sentinel switches to user-space polling.
+`--process-poll-ms` controls the polling fallback interval.
+
+The macOS Endpoint Security adapter is a scaffold. Stock macOS builds use
+polling. A native subscription requires an implementation in a signed build
+with Apple's Endpoint Security client entitlement.
+
+[Apple Endpoint Security entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.endpoint-security.client)

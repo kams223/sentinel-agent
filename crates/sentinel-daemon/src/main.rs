@@ -15,8 +15,9 @@ use sentinel_daemon::ipc::{IpcServer, ManagedProcesses, DEFAULT_ENDPOINT};
 use sentinel_daemon::posture::PostureMonitor;
 use sentinel_store::{sanitize_alert, AlertStore};
 use sentinel_telemetry::{
-    ClipboardGuardMonitor, DownloadsGuardMonitor, NetworkTelemetryMonitor, PersistenceGuardMonitor,
-    ProcessTelemetryMonitor, DEFAULT_POLL_INTERVAL,
+    ClipboardGuardMonitor, DownloadsGuardMonitor, EventDrivenProcessMonitor,
+    NetworkTelemetryMonitor, PersistenceGuardMonitor, ProcessTelemetryMonitor,
+    DEFAULT_POLL_INTERVAL,
 };
 use serde::Serialize;
 use tokio::{signal, sync::mpsc, task};
@@ -82,7 +83,7 @@ struct Args {
     #[arg(long)]
     disable_downloads_guard: bool,
 
-    /// Interval between process snapshots in milliseconds.
+    /// Interval between fallback process snapshots in milliseconds.
     #[arg(long, default_value_t = DEFAULT_POLL_INTERVAL.as_millis() as u64, value_parser = clap::value_parser!(u64).range(1..))]
     process_poll_ms: u64,
 
@@ -164,6 +165,7 @@ async fn run_daemon(
     let store = Arc::new(task::spawn_blocking(move || AlertStore::open(args.db_path)).await??);
     let processes = Arc::new(ManagedProcesses::new(create_process_controller()));
     let posture = Arc::new(PostureMonitor::default());
+    let (telemetry_status, telemetry) = tokio::sync::watch::channel(Default::default());
     let ipc = IpcServer::bind(
         DEFAULT_ENDPOINT,
         Arc::clone(&store),
@@ -172,6 +174,7 @@ async fn run_daemon(
         analyzer.clone(),
         create_network_controller(),
         Arc::clone(&posture),
+        telemetry,
     )
     .await
     .context("could not bind local IPC endpoint")?;
@@ -190,10 +193,11 @@ async fn run_daemon(
     } else {
         None
     };
-    let monitor = ProcessTelemetryMonitor {
+    let polling_monitor = ProcessTelemetryMonitor {
         poll_interval: Duration::from_millis(args.process_poll_ms),
         ..ProcessTelemetryMonitor::default()
     };
+    let monitor = EventDrivenProcessMonitor::new(polling_monitor, telemetry_status);
     let network_monitor = NetworkTelemetryMonitor;
     let clipboard_guard = ClipboardGuardMonitor;
     let downloads_guard = DownloadsGuardMonitor {

@@ -1,6 +1,8 @@
-//! Polls the operating system's process table for behavioral telemetry.
+//! Collects native and polling-based behavioral telemetry.
 
 mod clipboard_guard;
+mod event_driven;
+pub use event_driven::EventDrivenProcessMonitor;
 mod downloads_guard;
 mod persistence_guard;
 
@@ -111,16 +113,28 @@ impl ProcessSnapshot {
                 .and_then(|pid| processes.get(&pid))
                 .map(|parent| parent.name().to_string_lossy());
             let context = process_context(process, parent);
-            events.extend(
-                self.analyzer
-                    .inspect_process(&context, parent_name.as_deref()),
-            );
-            if verbose_spawns {
-                events.push(SecurityEvent::ProcessSpawned { process: context });
-            }
+            events.extend(analyze_process(
+                &mut self.analyzer,
+                context,
+                parent_name.as_deref(),
+                verbose_spawns,
+            ));
         }
         events
     }
+}
+
+fn analyze_process(
+    analyzer: &mut BehaviorAnalyzer,
+    process: ProcessContext,
+    parent_name: Option<&str>,
+    verbose_spawns: bool,
+) -> Vec<SecurityEvent> {
+    let mut events = analyzer.inspect_process(&process, parent_name);
+    if verbose_spawns {
+        events.push(SecurityEvent::ProcessSpawned { process });
+    }
+    events
 }
 
 fn process_refresh_kind() -> ProcessRefreshKind {

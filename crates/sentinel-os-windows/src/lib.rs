@@ -141,3 +141,5 @@ pub use firewall::WindowsNetworkController;
 
 mod posture;
 pub use posture::posture_os_checks;
+
+pub mod etw;

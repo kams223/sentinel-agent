@@ -23,4 +23,8 @@ tokio = { workspace = true, features = ["process"] }
 sentinel-os-windows = { path = "../sentinel-os-windows" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+sentinel-os-macos = { path = "../sentinel-os-macos" }
 plist = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+sentinel-os-linux = { path = "../sentinel-os-linux" }

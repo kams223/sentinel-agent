@@ -11,8 +11,9 @@ use sentinel_core::ipc::{
     DaemonMode, DaemonStats, IpcRequest, IpcResponse, NetworkStatus, MAX_CHAT_QUESTION_BYTES,
 };
 use sentinel_core::{
-    inspect_file, inspect_url, Alert, AuditNetworkController, InspectionVerdict, NetworkController,
-    ProcessController, QuarantineState, SecurityEvent, ThreatSeverity, MAX_INSPECTION_TARGET_BYTES,
+    inspect_file, inspect_url, Alert, AuditNetworkController, InspectionVerdict,
+    KernelTelemetryStatus, NetworkController, ProcessController, QuarantineState, SecurityEvent,
+    ThreatSeverity, MAX_INSPECTION_TARGET_BYTES,
 };
 use sentinel_store::{export_incident_bundle, AlertStore};
 
@@ -117,6 +118,7 @@ struct State {
     network_gate: tokio::sync::Mutex<()>,
     network_status: tokio::sync::Mutex<NetworkStatus>,
     posture: Arc<PostureMonitor>,
+    telemetry: tokio::sync::watch::Receiver<KernelTelemetryStatus>,
     export_slot: tokio::sync::Semaphore,
 }
 
@@ -129,6 +131,7 @@ impl IpcServer {
         analyzer: Option<Arc<ForensicAnalyzer>>,
         network: Arc<dyn NetworkController>,
         posture: Arc<PostureMonitor>,
+        telemetry: tokio::sync::watch::Receiver<KernelTelemetryStatus>,
     ) -> Result<Self> {
         let listener = platform::Listener::bind(endpoint).await?;
         let probe = Arc::clone(&network);
@@ -144,6 +147,7 @@ impl IpcServer {
                 inspections: tokio::sync::Semaphore::new(2),
                 network,
                 posture,
+                telemetry,
                 export_slot: tokio::sync::Semaphore::new(1),
                 network_gate: tokio::sync::Mutex::new(()),
                 network_status: tokio::sync::Mutex::new(NetworkStatus {
@@ -258,6 +262,7 @@ async fn dispatch(request: IpcRequest, state: &State) -> Result<IpcResponse> {
                     DaemonMode::ActiveDefense
                 },
                 stats: Some(stats),
+                telemetry: state.telemetry.borrow().clone(),
             })
         }
         IpcRequest::GetRecentAlerts { limit } => {

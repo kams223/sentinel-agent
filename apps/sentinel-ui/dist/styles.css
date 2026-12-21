@@ -343,3 +343,7 @@ button:disabled { cursor: wait; opacity: .6; }
 .binary-list { margin-top: 6px; padding: 4px 0; }
 .binary-list summary { cursor: pointer; color: #bde5dc; }
 .binary-list li { overflow-wrap: anywhere; font-family: ui-monospace, monospace; font-size: 11px; }
+
+.telemetry-badge { display: inline-block; margin-top: 6px; padding: 2px 6px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 10px; }
+.telemetry-badge[hidden] { display: none; }
+.telemetry-badge[data-kernel="true"] { color: #a1e8c6; border-color: #33564e; }

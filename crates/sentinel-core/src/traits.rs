@@ -2,7 +2,35 @@ use anyhow::Result;
 use async_trait::async_trait;
 use tokio::sync::mpsc::Sender;
 
-use crate::events::SecurityEvent;
+use serde::{Deserialize, Serialize};
+
+use crate::events::{ProcessContext, SecurityEvent};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KernelTelemetryStatus {
+    pub backend_name: String,
+    pub is_kernel_mode: bool,
+    pub fallback_reason: Option<String>,
+}
+
+impl Default for KernelTelemetryStatus {
+    fn default() -> Self {
+        Self {
+            backend_name: "Starting telemetry".into(),
+            is_kernel_mode: false,
+            fallback_reason: None,
+        }
+    }
+}
+
+/// Native adapters publish readiness before delivering observations.
+pub enum KernelProcessEvent {
+    Ready,
+    Spawn {
+        process: ProcessContext,
+        parent_name: Option<String>,
+    },
+}
 
 #[async_trait]
 pub trait TelemetryProvider: Send + Sync {

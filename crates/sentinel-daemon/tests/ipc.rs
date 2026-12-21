@@ -95,6 +95,12 @@ async fn local_client_queries_alerts_and_controls_only_managed_pids() -> Result<
         None,
         Arc::new(sentinel_core::AuditNetworkController),
         Arc::new(sentinel_daemon::posture::PostureMonitor::default()),
+        tokio::sync::watch::channel(sentinel_core::KernelTelemetryStatus {
+            backend_name: "User-Space Poll".into(),
+            is_kernel_mode: false,
+            fallback_reason: Some("fixture access denied".into()),
+        })
+        .1,
     )
     .await?;
     let server = tokio::spawn(server.run());
@@ -126,6 +132,11 @@ async fn local_client_queries_alerts_and_controls_only_managed_pids() -> Result<
             "type": "pong",
             "status": "running",
             "mode": "active_defense",
+            "telemetry": {
+                "backend_name": "User-Space Poll",
+                "is_kernel_mode": false,
+                "fallback_reason": "fixture access denied"
+            },
             "stats": {
                 "total_alerts": 1,
                 "suspended_pids": [pid, kill_pid],

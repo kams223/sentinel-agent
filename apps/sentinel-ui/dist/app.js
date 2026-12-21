@@ -7,6 +7,8 @@ const modePopover = document.querySelector("#mode-popover");
 const modeConfirm = document.querySelector("#mode-confirm");
 const modeCancel = document.querySelector("#mode-cancel");
 const modeFeedback = document.querySelector("#mode-feedback");
+const telemetryBadge = document.querySelector("#telemetry-backend");
+let telemetry;
 const quarantineButton = document.querySelector("#quarantine-button");
 const isolatedBanner = document.querySelector("#isolated-banner");
 const networkFeedback = document.querySelector("#network-feedback");
@@ -99,6 +101,10 @@ function renderPulse() {
   renderPosture();
   headings.title.textContent = title;
   headings.detail.textContent = statusError || detail;
+  telemetryBadge.hidden = !connected || !telemetry?.backend_name;
+  telemetryBadge.textContent = telemetry?.backend_name ?? "";
+  telemetryBadge.title = telemetry?.fallback_reason ?? "";
+  telemetryBadge.dataset.kernel = String(telemetry?.is_kernel_mode === true);
   headings.total.textContent = formatCount(stats?.total_alerts);
   headings.suspended.textContent = formatCount(stats?.suspended_pids?.length);
   const resumed = stats?.resumed_processes;
@@ -370,6 +376,7 @@ async function refresh() {
     mode = statusLive ? status.value.mode : "offline";
     statusError = status.status === "rejected" ? message(status.reason) : "";
     stats = statusLive ? status.value.stats : undefined;
+    telemetry = statusLive ? status.value.telemetry : undefined;
     postureReport = statusLive && posture.status === "fulfilled" &&
       posture.value?.type === "posture_report" ? posture.value : undefined;
     if (networkPoll === networkRevision && network.status === "fulfilled" &&
@@ -543,6 +550,7 @@ modeConfirm.addEventListener("click", async () => {
     }
     mode = status.mode;
     stats = status.stats;
+    telemetry = status.telemetry;
     statusError = "";
     succeeded = true;
   } catch (error) {

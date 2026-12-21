@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{Alert, ArtifactReport, QuarantineState, SystemPostureReport, TriageReport};
+use crate::{
+    Alert, ArtifactReport, KernelTelemetryStatus, QuarantineState, SystemPostureReport,
+    TriageReport,
+};
 
 pub const MAX_CHAT_QUESTION_BYTES: usize = 1000;
 
@@ -58,6 +61,8 @@ pub enum IpcResponse {
         mode: DaemonMode,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stats: Option<DaemonStats>,
+        #[serde(default)]
+        telemetry: KernelTelemetryStatus,
     },
     RecentAlerts {
         alerts: Vec<AlertWithTriage>,

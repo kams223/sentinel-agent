@@ -1825,6 +1825,7 @@ dependencies = [
  "anyhow",
  "nix",
  "sentinel-core",
+ "tokio",
 ]
 
 [[package]]
@@ -1876,6 +1877,8 @@ dependencies = [
  "notify",
  "plist",
  "sentinel-core",
+ "sentinel-os-linux",
+ "sentinel-os-macos",
  "sentinel-os-windows",
  "sha2",
  "sysinfo",
