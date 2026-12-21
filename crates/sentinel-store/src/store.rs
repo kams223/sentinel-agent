@@ -64,6 +64,19 @@ impl AlertStore {
 
     pub fn get_recent_alerts_with_triage(&self, limit: usize) -> Result<Vec<AlertWithTriage>> {
         let limit = i64::try_from(limit).context("alert limit exceeds SQLite range")?;
+        let mut alerts = Vec::new();
+        self.visit_alerts_with_triage(limit, |entry| {
+            alerts.push(entry);
+            Ok(())
+        })?;
+        Ok(alerts)
+    }
+
+    pub(crate) fn visit_alerts_with_triage(
+        &self,
+        limit: i64,
+        mut visit: impl FnMut(AlertWithTriage) -> Result<()>,
+    ) -> Result<()> {
         let connection = self
             .connection
             .lock()
@@ -75,16 +88,15 @@ impl AlertStore {
              LIMIT ?1",
         )?;
         let mut rows = query.query([limit])?;
-        let mut alerts = Vec::new();
         while let Some(row) = rows.next()? {
             let payload: String = row.get(0)?;
             let report: Option<String> = row.get(1)?;
-            alerts.push(AlertWithTriage {
+            visit(AlertWithTriage {
                 alert: serde_json::from_str(&payload)?,
                 triage_report: report.as_deref().map(serde_json::from_str).transpose()?,
-            });
+            })?;
         }
-        Ok(alerts)
+        Ok(())
     }
 
     pub fn count_alerts(&self) -> Result<u64> {

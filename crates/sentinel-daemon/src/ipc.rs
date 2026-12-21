@@ -14,7 +14,9 @@ use sentinel_core::{
     inspect_file, inspect_url, Alert, AuditNetworkController, InspectionVerdict, NetworkController,
     ProcessController, QuarantineState, SecurityEvent, ThreatSeverity, MAX_INSPECTION_TARGET_BYTES,
 };
-use sentinel_store::AlertStore;
+use sentinel_store::{export_incident_bundle, AlertStore};
+
+use crate::posture::PostureMonitor;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::task::{self, JoinSet};
 use tokio_util::codec::{Framed, LinesCodec};
@@ -114,6 +116,8 @@ struct State {
     network: Arc<dyn NetworkController>,
     network_gate: tokio::sync::Mutex<()>,
     network_status: tokio::sync::Mutex<NetworkStatus>,
+    posture: Arc<PostureMonitor>,
+    export_slot: tokio::sync::Semaphore,
 }
 
 impl IpcServer {
@@ -124,6 +128,7 @@ impl IpcServer {
         audit_only: Arc<AtomicBool>,
         analyzer: Option<Arc<ForensicAnalyzer>>,
         network: Arc<dyn NetworkController>,
+        posture: Arc<PostureMonitor>,
     ) -> Result<Self> {
         let listener = platform::Listener::bind(endpoint).await?;
         let probe = Arc::clone(&network);
@@ -138,6 +143,8 @@ impl IpcServer {
                 analyzer,
                 inspections: tokio::sync::Semaphore::new(2),
                 network,
+                posture,
+                export_slot: tokio::sync::Semaphore::new(1),
                 network_gate: tokio::sync::Mutex::new(()),
                 network_status: tokio::sync::Mutex::new(NetworkStatus {
                     quarantine,
@@ -190,6 +197,34 @@ async fn serve_client(
 
 async fn dispatch(request: IpcRequest, state: &State) -> Result<IpcResponse> {
     match request {
+        IpcRequest::GetPostureReport => Ok(IpcResponse::PostureReport(
+            state
+                .posture
+                .snapshot(state.audit_only.load(Ordering::SeqCst))
+                .await,
+        )),
+        IpcRequest::ExportForensicBundle => {
+            let _permit = state
+                .export_slot
+                .try_acquire()
+                .context("a forensic export is already running")?;
+            let posture = state
+                .posture
+                .snapshot(state.audit_only.load(Ordering::SeqCst))
+                .await;
+            let store = Arc::clone(&state.store);
+            let path = task::spawn_blocking(move || {
+                let directory = dirs::download_dir()
+                    .or_else(dirs::home_dir)
+                    .context("no export destination is available for this account")?
+                    .join("Sentinel Reports");
+                export_incident_bundle(&store, &posture, &directory)
+            })
+            .await??;
+            Ok(IpcResponse::ForensicBundleExported {
+                path: path.to_string_lossy().into_owned(),
+            })
+        }
         IpcRequest::GetNetworkStatus => Ok(IpcResponse::NetworkStatus(
             network_status(state, false).await,
         )),

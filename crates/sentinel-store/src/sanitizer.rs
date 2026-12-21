@@ -25,6 +25,17 @@ pub fn sanitize_alert(alert: &Alert) -> Alert {
     sanitize_with_home(alert, dirs::home_dir().as_deref())
 }
 
+pub(crate) fn sanitize_triage_report(report: &mut sentinel_core::TriageReport) {
+    let home = dirs::home_dir().and_then(|path| home_pattern(&path).ok().flatten());
+    for value in [
+        &mut report.attack_pattern,
+        &mut report.plain_english_summary,
+        &mut report.recommended_action,
+    ] {
+        *value = sanitize_text(value, home.as_ref());
+    }
+}
+
 fn sanitize_with_home(alert: &Alert, home: Option<&Path>) -> Alert {
     let home = home.and_then(|path| home_pattern(path).ok().flatten());
     let clean = |value: &str| sanitize_text(value, home.as_ref());

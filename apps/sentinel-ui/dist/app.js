@@ -16,6 +16,15 @@ let networkStatus;
 let networkBusy = false;
 let networkRevision = 0;
 let networkAction;
+const postureScore = document.querySelector("#posture-score");
+const postureStatus = document.querySelector("#posture-status");
+const postureChecks = document.querySelector("#posture-checks");
+const exportButton = document.querySelector("#export-report");
+const exportToast = document.querySelector("#export-toast");
+let postureReport;
+let lastPosture;
+let exporting = false;
+let toastTimer;
 const headings = {
   badge: document.querySelector("#mode-badge"),
   title: document.querySelector("#pulse-title"),
@@ -87,6 +96,7 @@ function renderPulse() {
     : mode === "audit_only" ? "Enable Active Defense" : "Switch to Audit Only";
   if (!connected) closeModePopover(false);
   renderNetwork();
+  renderPosture();
   headings.title.textContent = title;
   headings.detail.textContent = statusError || detail;
   headings.total.textContent = formatCount(stats?.total_alerts);
@@ -348,10 +358,11 @@ async function refresh() {
   const revision = modeRevision;
   try {
     const networkPoll = networkRevision;
-    const [status, feed, network] = await Promise.allSettled([
+    const [status, feed, network, posture] = await Promise.allSettled([
       invoke("get_daemon_status"),
       invoke("fetch_recent_alerts", { limit: 20 }),
       invoke("get_network_status"),
+      invoke("get_posture_report"),
     ]);
     if (revision !== modeRevision) return;
     const statusLive = status.status === "fulfilled" &&
@@ -359,6 +370,8 @@ async function refresh() {
     mode = statusLive ? status.value.mode : "offline";
     statusError = status.status === "rejected" ? message(status.reason) : "";
     stats = statusLive ? status.value.stats : undefined;
+    postureReport = statusLive && posture.status === "fulfilled" &&
+      posture.value?.type === "posture_report" ? posture.value : undefined;
     if (networkPoll === networkRevision && network.status === "fulfilled" &&
         network.value?.type === "network_status") {
       networkStatus = network.value;
@@ -380,6 +393,49 @@ async function refresh() {
     polling = false;
   }
 }
+
+function renderPosture() {
+  exportButton.disabled = exporting || mode === "offline" || mode === "connecting";
+  exportButton.textContent = exporting ? "Exporting…" : "Export Report";
+  const signature = JSON.stringify(postureReport);
+  if (signature === lastPosture && postureReport) return;
+  lastPosture = signature;
+  postureScore.textContent = postureReport ? postureReport.score + " / 100" : "—";
+  postureStatus.textContent = postureReport
+    ? "Grade " + postureReport.grade
+    : mode === "connecting" ? "Waiting for checks…" : "Posture checks unavailable.";
+  postureChecks.replaceChildren();
+  for (const check of postureReport?.checks ?? []) {
+    const item = node("li", check.passed ? "posture-passed" : "");
+    const title = node("strong", "", (check.passed ? "✓ " : "○ ") + check.title);
+    const points = node("span", "posture-points", (check.passed ? check.weight : 0) + " / " + check.weight);
+    item.append(title, points);
+    if (check.recommendation) item.append(node("p", "", check.recommendation));
+    postureChecks.append(item);
+  }
+}
+
+exportButton.addEventListener("click", async () => {
+  if (exporting) return;
+  exporting = true;
+  renderPosture();
+  window.clearTimeout(toastTimer);
+  exportToast.hidden = true;
+  try {
+    const result = await invoke("export_forensic_bundle");
+    if (result?.type !== "forensic_bundle_exported" || typeof result.path !== "string") {
+      throw new Error("Sentinel returned an unexpected export response.");
+    }
+    exportToast.textContent = "Report saved to " + result.path;
+  } catch (error) {
+    exportToast.textContent = "Export failed. " + message(error);
+  } finally {
+    exporting = false;
+    renderPosture();
+    exportToast.hidden = false;
+    toastTimer = window.setTimeout(() => { exportToast.hidden = true; }, 12000);
+  }
+});
 
 function remoteAddress(endpoint) {
   if (typeof endpoint !== "string") return null;

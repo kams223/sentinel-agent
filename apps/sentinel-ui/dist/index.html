@@ -43,6 +43,11 @@
           <div><dt>Suspended</dt><dd id="suspended-count">—</dd></div>
           <div><dt>Resolved</dt><dd id="resolved-count" title="Processes resumed or terminated since the daemon started">—</dd></div>
         </dl>
+        <details class="posture-card" id="posture-card">
+          <summary><span>Security Score</span><strong id="posture-score">—</strong></summary>
+          <p id="posture-status">Waiting for checks…</p>
+          <ul id="posture-checks"></ul>
+        </details>
         <div class="network-controls">
           <strong id="isolated-banner" hidden>ISOLATED</strong>
           <button id="quarantine-button" type="button" disabled>Isolate Host</button>
@@ -62,7 +67,10 @@
       <section class="timeline" aria-labelledby="timeline-title">
         <div class="timeline-header">
           <h2 id="timeline-title">Activity timeline</h2>
-          <span class="timeline-count" id="timeline-count"></span>
+          <div class="timeline-tools">
+            <span class="timeline-count" id="timeline-count"></span>
+            <button id="export-report" type="button" disabled>Export Report</button>
+          </div>
         </div>
         <p class="feed-notice" id="feed-notice" role="status" hidden></p>
         <div class="empty" id="empty-state">
@@ -87,6 +95,7 @@
           <button id="chat-send" type="submit">Send</button>
         </form>
       </footer>
+      <p id="export-toast" class="export-toast" role="status" hidden></p>
     </main>
   </body>
 </html>

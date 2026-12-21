@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
@@ -25,6 +26,16 @@ pub struct DownloadsGuardMonitor {
 #[async_trait]
 impl TelemetryProvider for DownloadsGuardMonitor {
     async fn start_stream(&self, tx: mpsc::Sender<SecurityEvent>) -> Result<()> {
+        self.start_with_health(tx, &AtomicBool::new(false)).await
+    }
+}
+
+impl DownloadsGuardMonitor {
+    pub async fn start_with_health(
+        &self,
+        tx: mpsc::Sender<SecurityEvent>,
+        active: &AtomicBool,
+    ) -> Result<()> {
         let Some(directory) = self.directory.clone().or_else(dirs::download_dir) else {
             tx.closed().await;
             return Ok(());
@@ -41,7 +52,10 @@ impl TelemetryProvider for DownloadsGuardMonitor {
         };
         let (incoming, events) = mpsc::channel(1024);
         let _watcher = start_watch(&directory, incoming)?;
-        run(directory, events, tx).await
+        active.store(true, Ordering::Relaxed);
+        let result = run(directory, events, tx).await;
+        active.store(false, Ordering::Relaxed);
+        result
     }
 }
 

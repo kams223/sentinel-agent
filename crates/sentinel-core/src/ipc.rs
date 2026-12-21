@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{Alert, ArtifactReport, QuarantineState, TriageReport};
+use crate::{Alert, ArtifactReport, QuarantineState, SystemPostureReport, TriageReport};
 
 pub const MAX_CHAT_QUESTION_BYTES: usize = 1000;
 
@@ -15,6 +15,8 @@ pub enum IpcRequest {
     ResumePid { pid: u32 },
     KillPid { pid: u32 },
     GetNetworkStatus,
+    GetPostureReport,
+    ExportForensicBundle,
     BlockIp { ip: String },
     SetQuarantine { enabled: bool },
 }
@@ -71,6 +73,10 @@ pub enum IpcResponse {
     },
     ArtifactReportResult(ArtifactReport),
     NetworkStatus(NetworkStatus),
+    PostureReport(SystemPostureReport),
+    ForensicBundleExported {
+        path: String,
+    },
     Error {
         message: String,
     },

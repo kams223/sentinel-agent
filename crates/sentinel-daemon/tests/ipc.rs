@@ -94,6 +94,7 @@ async fn local_client_queries_alerts_and_controls_only_managed_pids() -> Result<
         Arc::clone(&audit_only),
         None,
         Arc::new(sentinel_core::AuditNetworkController),
+        Arc::new(sentinel_daemon::posture::PostureMonitor::default()),
     )
     .await?;
     let server = tokio::spawn(server.run());
@@ -110,6 +111,10 @@ async fn local_client_queries_alerts_and_controls_only_managed_pids() -> Result<
     let quarantine = exchange(&mut client, json!({"cmd":"set_quarantine","enabled":true})).await?;
     assert_eq!(quarantine["dry_run"], true);
     assert_eq!(quarantine["quarantine"], "off");
+
+    let posture = exchange(&mut client, json!({"cmd":"get_posture_report"})).await?;
+    assert_eq!(posture["type"], "posture_report");
+    assert_eq!(posture["checks"][0]["passed"], false);
 
     let initial = exchange(&mut client, json!({"cmd":"ping"})).await?;
     assert_eq!(initial["mode"], "audit_only");

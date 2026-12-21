@@ -22,3 +22,6 @@ pub use threat_intel::{install_local_threat_intel, ThreatIntelMatcher, INTEL_FIN
 
 pub mod network_control;
 pub use network_control::{AuditNetworkController, NetworkController, QuarantineState};
+
+pub mod posture;
+pub use posture::{evaluate_posture, PostureCheck, PostureSignals, SystemPostureReport};

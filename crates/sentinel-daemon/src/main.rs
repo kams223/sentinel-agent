@@ -12,6 +12,7 @@ use sentinel_brain::{BrainConfig, ForensicAnalyzer};
 use sentinel_canary::CanaryManager;
 use sentinel_core::{evaluate_event, Alert, SecurityEvent, TelemetryProvider, ThreatSeverity};
 use sentinel_daemon::ipc::{IpcServer, ManagedProcesses, DEFAULT_ENDPOINT};
+use sentinel_daemon::posture::PostureMonitor;
 use sentinel_store::{sanitize_alert, AlertStore};
 use sentinel_telemetry::{
     ClipboardGuardMonitor, DownloadsGuardMonitor, NetworkTelemetryMonitor, PersistenceGuardMonitor,
@@ -162,6 +163,7 @@ async fn run_daemon(
     };
     let store = Arc::new(task::spawn_blocking(move || AlertStore::open(args.db_path)).await??);
     let processes = Arc::new(ManagedProcesses::new(create_process_controller()));
+    let posture = Arc::new(PostureMonitor::default());
     let ipc = IpcServer::bind(
         DEFAULT_ENDPOINT,
         Arc::clone(&store),
@@ -169,6 +171,7 @@ async fn run_daemon(
         Arc::clone(&audit_only),
         analyzer.clone(),
         create_network_controller(),
+        Arc::clone(&posture),
     )
     .await
     .context("could not bind local IPC endpoint")?;
@@ -181,6 +184,7 @@ async fn run_daemon(
     let _watcher = canaries
         .watch(tx.clone())
         .context("could not start canary watcher")?;
+    posture.set_canary_paths(canaries.hashes().keys().cloned().collect());
     let _user_watcher = if args.protect_user_dirs {
         watch_user_dirs(&tx).await
     } else {
@@ -211,12 +215,13 @@ async fn run_daemon(
     tokio::select! {
         result = shutdown => result,
         _ = maintain_threat_intel() => Ok(()),
+        _ = posture.monitor_os() => Ok(()),
         result = ipc.run() => result.context("local IPC server failed"),
         result = monitor.start_stream(process_tx) => result.context("process telemetry monitor failed"),
         result = network_monitor.start_stream(network_tx) => result.context("network telemetry monitor failed"),
         result = persistence_guard.start_stream(persistence_tx) => result.context("startup persistence guard failed"),
-        _ = run_downloads_guard(downloads_guard, downloads_tx), if !args.disable_downloads_guard => Ok(()),
-        result = clipboard_guard.start_stream(tx), if !args.disable_clipboard_guard => result.context("clipboard guard failed"),
+        _ = run_downloads_guard(downloads_guard, downloads_tx, &posture.downloads_guard), if !args.disable_downloads_guard => Ok(()),
+        result = clipboard_guard.start_with_health(tx, &posture.clipboard_guard), if !args.disable_clipboard_guard => result.context("clipboard guard failed"),
         result = run_telemetry(rx, store, analyzer, processes, audit_only) => result,
     }
 }
@@ -236,8 +241,12 @@ async fn maintain_threat_intel() {
     }
 }
 
-async fn run_downloads_guard(monitor: DownloadsGuardMonitor, tx: mpsc::Sender<SecurityEvent>) {
-    if let Err(error) = monitor.start_stream(tx).await {
+async fn run_downloads_guard(
+    monitor: DownloadsGuardMonitor,
+    tx: mpsc::Sender<SecurityEvent>,
+    active: &AtomicBool,
+) {
+    if let Err(error) = monitor.start_with_health(tx, active).await {
         eprintln!("warning: Downloads guard unavailable: {error:#}");
     }
     // Optional Downloads coverage must not interrupt the other monitors.

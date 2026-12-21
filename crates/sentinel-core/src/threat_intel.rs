@@ -171,6 +171,12 @@ pub fn install_local_threat_intel(matcher: ThreatIntelMatcher) {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = matcher;
 }
 
+pub fn local_threat_intel_loaded() -> bool {
+    local_intel(|matcher| {
+        !(matcher.hashes.is_empty() && matcher.ips.is_empty() && matcher.domains.is_empty())
+    })
+}
+
 pub(crate) fn local_intel<T>(query: impl FnOnce(&ThreatIntelMatcher) -> T) -> T {
     query(
         &LOCAL_INTEL

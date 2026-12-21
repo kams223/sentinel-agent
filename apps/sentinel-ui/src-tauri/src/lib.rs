@@ -60,6 +60,18 @@ async fn resume_suspended_process(pid: u32) -> Result<Value, String> {
 }
 
 #[tauri::command]
+async fn get_posture_report() -> Result<Value, String> {
+    let response = ipc_client::send(IpcRequest::GetPostureReport).await?;
+    serde_json::to_value(response).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn export_forensic_bundle() -> Result<Value, String> {
+    let response = ipc_client::send(IpcRequest::ExportForensicBundle).await?;
+    serde_json::to_value(response).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 async fn get_network_status() -> Result<Value, String> {
     let response = ipc_client::send(IpcRequest::GetNetworkStatus).await?;
     serde_json::to_value(response).map_err(|error| error.to_string())
@@ -172,6 +184,8 @@ pub fn run() -> tauri::Result<()> {
             ask_sentinel,
             inspect_artifact,
             get_network_status,
+            get_posture_report,
+            export_forensic_bundle,
             block_remote_ip,
             set_host_quarantine,
             resume_suspended_process,

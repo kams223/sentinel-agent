@@ -44,3 +44,6 @@ pub fn effective_uid() -> u32 {
 
 mod firewall;
 pub use firewall::MacosNetworkController;
+
+mod posture;
+pub use posture::posture_os_checks;
