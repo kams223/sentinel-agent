@@ -119,16 +119,15 @@ fn scan(alerted: &mut HashMap<(u32, SocketAddr), Instant>) -> Result<Vec<Securit
         let Some(process) = system.process(Pid::from_u32(pid)) else {
             continue;
         };
-        if evaluate_egress(
+        if let Some((_, reason)) = evaluate_egress(
             pid,
             &process.name().to_string_lossy(),
             &destination.ip().to_string(),
             destination.port(),
-        )
-        .is_some()
-        {
+        ) {
             alerted.insert((pid, destination), now);
             events.push(SecurityEvent::SuspiciousEgress {
+                reason: Some(reason),
                 process: process_context(process, process.parent()),
                 destination,
             });

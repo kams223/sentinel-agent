@@ -253,6 +253,9 @@ pub fn evaluate_egress(
         IpAddr::V4(ip) => ip.is_private() || ip.is_link_local() || ip.is_broadcast(),
         IpAddr::V6(ip) => ip.is_unique_local() || ip.is_unicast_link_local(),
     };
+    if crate::threat_intel::local_intel(|intel| intel.matches_ip(ip)) {
+        return Some((ThreatSeverity::Critical, crate::INTEL_FINDING.into()));
+    }
     if local {
         return None;
     }
@@ -405,13 +408,20 @@ pub fn evaluate_event(event: &SecurityEvent) -> Option<ThreatSeverity> {
                 ThreatSeverity::High
             },
         ),
-        SecurityEvent::SuspiciousEgress { destination, .. } => {
-            Some(if C2_PORTS.contains(&destination.port()) {
+        SecurityEvent::SuspiciousEgress {
+            destination,
+            reason,
+            ..
+        } => Some(
+            if C2_PORTS.contains(&destination.port())
+                || reason.as_deref() == Some(crate::INTEL_FINDING)
+                || crate::threat_intel::local_intel(|intel| intel.matches_ip(destination.ip()))
+            {
                 ThreatSeverity::Critical
             } else {
                 ThreatSeverity::High
-            })
-        }
+            },
+        ),
         SecurityEvent::ProcessSpawned { .. } | SecurityEvent::ArtifactInspected { .. } => None,
     }
 }

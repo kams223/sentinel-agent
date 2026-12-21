@@ -96,6 +96,7 @@ fn external_c2_port_is_critical_for_any_process() {
     }
     let event = SecurityEvent::SuspiciousEgress {
         process: process(2, None, "example"),
+        reason: None,
         destination: "198.51.100.10:4444".parse().unwrap(),
     };
     assert!(matches!(
@@ -116,6 +117,7 @@ fn scripting_egress_on_unusual_port_is_high() {
     assert!(evaluate_egress(2, "example", "198.51.100.10", 8443).is_none());
     let event = SecurityEvent::SuspiciousEgress {
         process: process(2, None, "powershell.exe"),
+        reason: None,
         destination: "[2001:db8::1]:8443".parse().unwrap(),
     };
     assert!(matches!(evaluate_event(&event), Some(ThreatSeverity::High)));

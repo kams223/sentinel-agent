@@ -82,6 +82,14 @@ pub fn inspect_url(url: &str) -> ArtifactReport {
         report.flag(45, "The target is not a valid HTTP or HTTPS URL.");
         return report;
     };
+    if crate::threat_intel::local_intel(|intel| match parsed.host() {
+        Some(Host::Ipv4(ip)) => intel.matches_ip(ip.into()),
+        Some(Host::Ipv6(ip)) => intel.matches_ip(ip.into()),
+        Some(Host::Domain(domain)) => intel.matches_domain(domain),
+        None => false,
+    }) {
+        report.flag(100, crate::INTEL_FINDING);
+    }
     let authority = input.split_once("://").map_or("", |(_, rest)| {
         rest.split(['/', '\\', '?', '#']).next().unwrap_or_default()
     });
@@ -175,6 +183,12 @@ pub fn inspect_file(path: &Path) -> Result<ArtifactReport> {
             10,
             "Only the first 10 MiB were inspected. The SHA-256 covers that prefix.",
         );
+    } else if report
+        .sha256
+        .as_deref()
+        .is_some_and(|hash| crate::threat_intel::local_intel(|intel| intel.matches_hash(hash)))
+    {
+        report.flag(100, crate::INTEL_FINDING);
     }
     Ok(report)
 }

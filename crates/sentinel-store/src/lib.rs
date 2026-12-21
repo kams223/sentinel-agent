@@ -5,3 +5,6 @@ mod store;
 
 pub use sanitizer::sanitize_alert;
 pub use store::AlertStore;
+
+mod threat_intel;
+pub use threat_intel::load_local_threat_intel;

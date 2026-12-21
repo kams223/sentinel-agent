@@ -43,7 +43,21 @@
           <div><dt>Suspended</dt><dd id="suspended-count">—</dd></div>
           <div><dt>Resolved</dt><dd id="resolved-count" title="Processes resumed or terminated since the daemon started">—</dd></div>
         </dl>
+        <div class="network-controls">
+          <strong id="isolated-banner" hidden>ISOLATED</strong>
+          <button id="quarantine-button" type="button" disabled>Isolate Host</button>
+          <span id="network-feedback" role="status"></span>
+        </div>
       </section>
+      <dialog id="network-confirm" class="network-confirm" aria-labelledby="network-confirm-title"
+              aria-describedby="network-confirm-copy">
+        <h2 id="network-confirm-title"></h2>
+        <p id="network-confirm-copy"></p>
+        <div class="actions">
+          <button id="network-cancel" type="button" autofocus>Cancel</button>
+          <button id="network-apply" type="button" class="danger">Confirm</button>
+        </div>
+      </dialog>
 
       <section class="timeline" aria-labelledby="timeline-title">
         <div class="timeline-header">

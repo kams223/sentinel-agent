@@ -16,3 +16,9 @@ pub use triage::TriageReport;
 
 pub mod inspector;
 pub use inspector::*;
+
+pub mod threat_intel;
+pub use threat_intel::{install_local_threat_intel, ThreatIntelMatcher, INTEL_FINDING};
+
+pub mod network_control;
+pub use network_control::{AuditNetworkController, NetworkController, QuarantineState};

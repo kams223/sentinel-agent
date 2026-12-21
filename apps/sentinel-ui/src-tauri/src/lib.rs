@@ -60,6 +60,24 @@ async fn resume_suspended_process(pid: u32) -> Result<Value, String> {
 }
 
 #[tauri::command]
+async fn get_network_status() -> Result<Value, String> {
+    let response = ipc_client::send(IpcRequest::GetNetworkStatus).await?;
+    serde_json::to_value(response).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn block_remote_ip(ip: String) -> Result<Value, String> {
+    let response = ipc_client::send(IpcRequest::BlockIp { ip }).await?;
+    serde_json::to_value(response).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn set_host_quarantine(enabled: bool) -> Result<Value, String> {
+    let response = ipc_client::send(IpcRequest::SetQuarantine { enabled }).await?;
+    serde_json::to_value(response).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 async fn inspect_artifact(target: String, is_file: bool) -> Result<Value, String> {
     let response = ipc_client::send(IpcRequest::InspectTarget { target, is_file }).await?;
     serde_json::to_value(response).map_err(|error| error.to_string())
@@ -153,6 +171,9 @@ pub fn run() -> tauri::Result<()> {
             fetch_recent_alerts,
             ask_sentinel,
             inspect_artifact,
+            get_network_status,
+            block_remote_ip,
+            set_host_quarantine,
             resume_suspended_process,
             kill_suspended_process
         ])

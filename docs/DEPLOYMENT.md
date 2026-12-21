@@ -132,3 +132,37 @@ modified or renamed within one second. Recovery-tampering alerts with a
 process PID follow the configured protection mode. The locker reported for a
 canary is evidence of an open handle, so it does not trigger suspension by
 itself. Native file watchers and locker queries can miss short-lived handles.
+
+## Network containment and offline indicators
+
+Audit Only simulates Block IP and Isolate Host. To apply or remove firewall
+rules, run the daemon with firewall permissions and use Active Defense.
+Windows requires an enabled firewall that accepts local rules. Linux needs
+`iptables`, `ip6tables`, and their restore tools in `/usr/sbin`, with
+permission to manage both address families. macOS requires enabled PF and
+an active `anchor "com.sentinel"` filter rule. Reserve that anchor for
+Sentinel. Sentinel only loads that anchor's contents.
+
+Isolate Host blocks external IPv4 and IPv6 traffic. Loopback, private LAN
+ranges, and local control traffic remain reachable under existing firewall
+policy. This includes local DHCP and private or link-local DNS. DNS
+forwarded to a public resolver can become unavailable. Use Restore Network
+in Active Defense to remove the quarantine while retaining individual
+IP blocks. Changing back to Audit Only leaves previously applied rules
+in place.
+
+The daemon account's `~/.sentinel/intel/` directory can contain UTF-8
+JSON files with `sha256`, `ips`, and `domains` arrays, or CSV files with
+`type,value` rows and the types `sha256`, `ip`, and `domain`.
+Entries are merged with the embedded seed at startup and refreshed every
+30 seconds. If a refresh fails validation, the previous loaded set stays
+active. Domain matches include subdomains. SHA-256 matches require a
+whole-file hash.
+
+The embedded SHA-256 is a historical malware indicator reported in a
+CISA LockBit advisory. The seed IPs and domain are reserved test indicators.
+Deploy current IP and domain intelligence through custom files.
+
+[CISA LockBit advisory](https://www.cisa.gov/sites/default/files/2023-11/aa23-325a_lockbit_3.0_ransomware_affiliates_exploit_cve-2023-4966_citrix_bleed_vulnerability_0.pdf#page=14)
+[Windows Firewall command reference](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netsh-advfirewall)
+[PF configuration reference](https://man.freebsd.org/cgi/man.cgi?manpath=macOS+26.7&query=pf.conf&sektion=5)

@@ -29,7 +29,15 @@ pub fn startup_registry_commands() -> io::Result<BTreeMap<String, String>> {
     Ok(commands)
 }
 
-struct ComApartment;
+pub(crate) struct ComApartment;
+
+impl ComApartment {
+    pub(crate) fn enter() -> windows::core::Result<Self> {
+        // SAFETY: Initializes COM on the calling thread. Drop balances the call.
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+        Ok(Self)
+    }
+}
 
 impl Drop for ComApartment {
     fn drop(&mut self) {
@@ -42,8 +50,7 @@ impl Drop for ComApartment {
 pub fn startup_shortcut_command(bytes: &[u8]) -> Option<String> {
     // SAFETY: COM is initialized on this thread and all objects are dropped before it.
     unsafe {
-        CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
-        let _apartment = ComApartment;
+        let _apartment = ComApartment::enter().ok()?;
         let stream = SHCreateMemStream(Some(bytes))?;
         let shortcut: IShellLinkW =
             CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;

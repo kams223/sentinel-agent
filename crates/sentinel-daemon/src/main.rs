@@ -22,7 +22,7 @@ use tokio::{signal, sync::mpsc, task};
 use uuid::Uuid;
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-use sentinel_core::ProcessController;
+use sentinel_core::{NetworkController, ProcessController};
 
 #[cfg(target_os = "linux")]
 pub fn create_process_controller() -> Box<dyn ProcessController> {
@@ -37,6 +37,15 @@ pub fn create_process_controller() -> Box<dyn ProcessController> {
 #[cfg(target_os = "windows")]
 pub fn create_process_controller() -> Box<dyn ProcessController> {
     Box::new(sentinel_os_windows::WindowsProcessController)
+}
+
+fn create_network_controller() -> Arc<dyn NetworkController> {
+    #[cfg(target_os = "windows")]
+    return Arc::new(sentinel_os_windows::WindowsNetworkController);
+    #[cfg(target_os = "linux")]
+    return Arc::new(sentinel_os_linux::LinuxNetworkController);
+    #[cfg(target_os = "macos")]
+    return Arc::new(sentinel_os_macos::MacosNetworkController);
 }
 
 #[derive(Parser)]
@@ -135,6 +144,7 @@ async fn run_daemon(
     args: Args,
     shutdown: impl std::future::Future<Output = Result<()>>,
 ) -> Result<()> {
+    refresh_threat_intel().await;
     let audit_only = Arc::new(AtomicBool::new(args.audit_only || !args.active_defense));
     let analyzer = match BrainConfig::from_env() {
         Ok(config) if config.enabled => match ForensicAnalyzer::new(config) {
@@ -158,6 +168,7 @@ async fn run_daemon(
         Arc::clone(&processes),
         Arc::clone(&audit_only),
         analyzer.clone(),
+        create_network_controller(),
     )
     .await
     .context("could not bind local IPC endpoint")?;
@@ -199,6 +210,7 @@ async fn run_daemon(
     }
     tokio::select! {
         result = shutdown => result,
+        _ = maintain_threat_intel() => Ok(()),
         result = ipc.run() => result.context("local IPC server failed"),
         result = monitor.start_stream(process_tx) => result.context("process telemetry monitor failed"),
         result = network_monitor.start_stream(network_tx) => result.context("network telemetry monitor failed"),
@@ -206,6 +218,21 @@ async fn run_daemon(
         _ = run_downloads_guard(downloads_guard, downloads_tx), if !args.disable_downloads_guard => Ok(()),
         result = clipboard_guard.start_stream(tx), if !args.disable_clipboard_guard => result.context("clipboard guard failed"),
         result = run_telemetry(rx, store, analyzer, processes, audit_only) => result,
+    }
+}
+
+async fn refresh_threat_intel() {
+    match task::spawn_blocking(sentinel_store::load_local_threat_intel).await {
+        Ok(Ok(matcher)) => sentinel_core::install_local_threat_intel(matcher),
+        Ok(Err(error)) => eprintln!("warning: local threat intelligence cache retained: {error:#}"),
+        Err(error) => eprintln!("warning: local threat intelligence task failed: {error}"),
+    }
+}
+
+async fn maintain_threat_intel() {
+    loop {
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        refresh_threat_intel().await;
     }
 }
 
@@ -320,6 +347,7 @@ async fn run_telemetry(
             SecurityEvent::SuspiciousEgress {
                 process,
                 destination,
+                ..
             } => {
                 let title = format!("Suspicious outbound TCP activity to {destination}");
                 (title, Some(process.pid))

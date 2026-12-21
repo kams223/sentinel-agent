@@ -72,8 +72,13 @@ fn sanitize_with_home(alert: &Alert, home: Option<&Path>) -> Alert {
             *excerpt = REDACTED.into();
         }
         SecurityEvent::ProcessSpawned { process }
-        | SecurityEvent::SuspiciousEgress { process, .. }
         | SecurityEvent::RapidEnumerationBurst { process, .. } => clean_process(process),
+        SecurityEvent::SuspiciousEgress {
+            process, reason, ..
+        } => {
+            clean_process(process);
+            *reason = reason.as_deref().map(clean);
+        }
         SecurityEvent::SuspiciousExecutionChain {
             child,
             parent_name,

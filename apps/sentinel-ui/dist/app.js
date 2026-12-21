@@ -7,6 +7,15 @@ const modePopover = document.querySelector("#mode-popover");
 const modeConfirm = document.querySelector("#mode-confirm");
 const modeCancel = document.querySelector("#mode-cancel");
 const modeFeedback = document.querySelector("#mode-feedback");
+const quarantineButton = document.querySelector("#quarantine-button");
+const isolatedBanner = document.querySelector("#isolated-banner");
+const networkFeedback = document.querySelector("#network-feedback");
+const networkDialog = document.querySelector("#network-confirm");
+const networkApply = document.querySelector("#network-apply");
+let networkStatus;
+let networkBusy = false;
+let networkRevision = 0;
+let networkAction;
 const headings = {
   badge: document.querySelector("#mode-badge"),
   title: document.querySelector("#pulse-title"),
@@ -77,6 +86,7 @@ function renderPulse() {
     ? "Switching…"
     : mode === "audit_only" ? "Enable Active Defense" : "Switch to Audit Only";
   if (!connected) closeModePopover(false);
+  renderNetwork();
   headings.title.textContent = title;
   headings.detail.textContent = statusError || detail;
   headings.total.textContent = formatCount(stats?.total_alerts);
@@ -216,6 +226,24 @@ function alertCard({ alert, triage_report }, eligible) {
     card.append(target);
   }
   if (!inspection) card.append(triageDetails(id, triage_report));
+  const egress = alert.event?.SuspiciousEgress;
+  if (egress) {
+    if (egress.reason) card.append(node("p", "alert-context", egress.reason));
+    const remote = remoteAddress(egress.destination);
+    if (remote) {
+      const area = node("div", "actions");
+      const blocked = networkStatus?.blocked_ips?.includes(remote);
+      area.append(actionButton(blocked ? "IP Blocked" : "Block IP", "block-ip", false,
+        blocked || !networkStatus || networkBusy || mode === "offline", () => confirmNetwork({
+          command: "block_remote_ip",
+          args: { ip: remote },
+          title: "Block " + remote + "?",
+          detail: "Sentinel will block traffic to and from this address. Other connections to it will also stop.",
+          label: "Block IP",
+        })));
+      card.append(area);
+    }
+  }
 
   const result = resolved.get(id);
   const error = actionErrors.get(id);
@@ -271,7 +299,7 @@ function renderActions(area, id, pid) {
 function renderFeed(focusId, focusKey) {
   const eligible = eligibleAlerts();
   if (confirming && !Array.from(eligible.values()).includes(confirming)) confirming = undefined;
-  const signature = JSON.stringify([recent, Array.from(eligible), confirming, Array.from(busy), Array.from(resolved), Array.from(actionErrors)]);
+  const signature = JSON.stringify([recent, Array.from(eligible), confirming, Array.from(busy), Array.from(resolved), Array.from(actionErrors), networkStatus?.blocked_ips, Boolean(networkStatus), networkBusy, mode]);
   if (signature !== lastFeed) {
     const focused = document.activeElement;
     focusId ??= focused?.closest("[data-alert-id]")?.dataset.alertId;
@@ -319,9 +347,11 @@ async function refresh() {
   polling = true;
   const revision = modeRevision;
   try {
-    const [status, feed] = await Promise.allSettled([
+    const networkPoll = networkRevision;
+    const [status, feed, network] = await Promise.allSettled([
       invoke("get_daemon_status"),
       invoke("fetch_recent_alerts", { limit: 20 }),
+      invoke("get_network_status"),
     ]);
     if (revision !== modeRevision) return;
     const statusLive = status.status === "fulfilled" &&
@@ -329,6 +359,10 @@ async function refresh() {
     mode = statusLive ? status.value.mode : "offline";
     statusError = status.status === "rejected" ? message(status.reason) : "";
     stats = statusLive ? status.value.stats : undefined;
+    if (networkPoll === networkRevision && network.status === "fulfilled" &&
+        network.value?.type === "network_status") {
+      networkStatus = network.value;
+    }
     feedReady = feed.status === "fulfilled" && Array.isArray(feed.value?.alerts);
     if (feedReady) {
       recent = feed.value.alerts;
@@ -346,6 +380,76 @@ async function refresh() {
     polling = false;
   }
 }
+
+function remoteAddress(endpoint) {
+  if (typeof endpoint !== "string") return null;
+  if (endpoint.startsWith("[")) {
+    const end = endpoint.indexOf("]");
+    return end > 1 ? endpoint.slice(1, end) : null;
+  }
+  const end = endpoint.lastIndexOf(":");
+  return end > 0 ? endpoint.slice(0, end) : null;
+}
+
+function renderNetwork() {
+  const partial = networkStatus?.quarantine === "partial";
+  const isolated = partial || networkStatus?.quarantine === "active";
+  isolatedBanner.hidden = !isolated;
+  isolatedBanner.textContent = partial ? "PARTIALLY ISOLATED" : "ISOLATED";
+  quarantineButton.textContent = networkBusy ? "Applying…" : isolated ? "Restore Network" : "Isolate Host";
+  quarantineButton.disabled = !networkStatus || networkBusy || mode === "offline" || changingMode;
+}
+
+function confirmNetwork(action) {
+  if (!networkStatus || networkBusy || mode === "offline") return;
+  networkAction = action;
+  document.querySelector("#network-confirm-title").textContent = action.title;
+  document.querySelector("#network-confirm-copy").textContent = mode === "audit_only"
+    ? "Audit Only will simulate this change. " + action.detail
+    : action.detail;
+  networkApply.textContent = mode === "audit_only" ? "Simulate" : action.label;
+  networkDialog.showModal();
+}
+
+quarantineButton.addEventListener("click", () => {
+  const enabled = !["active", "partial"].includes(networkStatus?.quarantine);
+  confirmNetwork({
+    command: "set_host_quarantine",
+    args: { enabled },
+    title: enabled ? "Isolate this host?" : "Restore external network access?",
+    detail: enabled
+      ? "External connections will be blocked. Loopback and private LAN traffic will stay available."
+      : "Sentinel will remove its quarantine rules. Individual IP blocks will stay in place.",
+    label: enabled ? "Isolate Host" : "Restore Network",
+  });
+});
+document.querySelector("#network-cancel").addEventListener("click", () => networkDialog.close());
+networkApply.addEventListener("click", async () => {
+  const action = networkAction;
+  networkDialog.close();
+  if (!action || networkBusy) return;
+  networkBusy = true;
+  networkRevision++;
+  networkFeedback.textContent = "";
+  renderPulse();
+  renderFeed();
+  try {
+    const result = await invoke(action.command, action.args);
+    if (result?.type !== "network_status") throw new Error("Network status unavailable.");
+    networkStatus = result;
+    networkFeedback.textContent = result.dry_run
+      ? "Simulated. Firewall unchanged."
+      : action.command === "block_remote_ip" ? "IP blocked." : result.quarantine === "active" ? "External traffic blocked." : "Quarantine removed.";
+  } catch (error) {
+    networkFeedback.textContent = message(error);
+  } finally {
+    networkBusy = false;
+    networkRevision++;
+    renderPulse();
+    renderFeed();
+    void refresh();
+  }
+});
 
 function closeModePopover(restoreFocus) {
   modePopover.hidden = true;

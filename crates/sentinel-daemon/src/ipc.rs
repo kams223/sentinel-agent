@@ -8,11 +8,11 @@ use anyhow::{anyhow, ensure, Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use sentinel_brain::ForensicAnalyzer;
 use sentinel_core::ipc::{
-    DaemonMode, DaemonStats, IpcRequest, IpcResponse, MAX_CHAT_QUESTION_BYTES,
+    DaemonMode, DaemonStats, IpcRequest, IpcResponse, NetworkStatus, MAX_CHAT_QUESTION_BYTES,
 };
 use sentinel_core::{
-    inspect_file, inspect_url, Alert, InspectionVerdict, ProcessController, SecurityEvent,
-    ThreatSeverity, MAX_INSPECTION_TARGET_BYTES,
+    inspect_file, inspect_url, Alert, AuditNetworkController, InspectionVerdict, NetworkController,
+    ProcessController, QuarantineState, SecurityEvent, ThreatSeverity, MAX_INSPECTION_TARGET_BYTES,
 };
 use sentinel_store::AlertStore;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -111,6 +111,9 @@ struct State {
     audit_only: Arc<AtomicBool>,
     analyzer: Option<Arc<ForensicAnalyzer>>,
     inspections: tokio::sync::Semaphore,
+    network: Arc<dyn NetworkController>,
+    network_gate: tokio::sync::Mutex<()>,
+    network_status: tokio::sync::Mutex<NetworkStatus>,
 }
 
 impl IpcServer {
@@ -120,15 +123,26 @@ impl IpcServer {
         processes: Arc<ManagedProcesses>,
         audit_only: Arc<AtomicBool>,
         analyzer: Option<Arc<ForensicAnalyzer>>,
+        network: Arc<dyn NetworkController>,
     ) -> Result<Self> {
+        let listener = platform::Listener::bind(endpoint).await?;
+        let probe = Arc::clone(&network);
+        let quarantine =
+            task::spawn_blocking(move || probe.host_quarantine_state().unwrap_or_default()).await?;
         Ok(Self {
-            listener: platform::Listener::bind(endpoint).await?,
+            listener,
             state: Arc::new(State {
                 store,
                 processes,
                 audit_only,
                 analyzer,
                 inspections: tokio::sync::Semaphore::new(2),
+                network,
+                network_gate: tokio::sync::Mutex::new(()),
+                network_status: tokio::sync::Mutex::new(NetworkStatus {
+                    quarantine,
+                    ..NetworkStatus::default()
+                }),
             }),
         })
     }
@@ -176,12 +190,22 @@ async fn serve_client(
 
 async fn dispatch(request: IpcRequest, state: &State) -> Result<IpcResponse> {
     match request {
+        IpcRequest::GetNetworkStatus => Ok(IpcResponse::NetworkStatus(
+            network_status(state, false).await,
+        )),
+        IpcRequest::BlockIp { .. } | IpcRequest::SetQuarantine { .. } => {
+            change_network(state, request).await
+        }
         IpcRequest::Ping | IpcRequest::SetMode { .. } => {
             let store = Arc::clone(&state.store);
             let processes = Arc::clone(&state.processes);
             let stats =
                 task::spawn_blocking(move || processes.stats(store.count_alerts()?)).await??;
             if let IpcRequest::SetMode { audit_only } = request {
+                let _gate = state
+                    .network_gate
+                    .try_lock()
+                    .context("a network containment change is already running")?;
                 let previous = state.audit_only.swap(audit_only, Ordering::SeqCst);
                 if previous != audit_only {
                     eprintln!(
@@ -240,6 +264,71 @@ async fn dispatch(request: IpcRequest, state: &State) -> Result<IpcResponse> {
             }
         }
     }
+}
+
+async fn network_status(state: &State, dry_run: bool) -> NetworkStatus {
+    let mut status = state.network_status.lock().await.clone();
+    status.audit_only = state.audit_only.load(Ordering::SeqCst);
+    status.dry_run = dry_run;
+    status
+}
+
+async fn change_network(state: &State, request: IpcRequest) -> Result<IpcResponse> {
+    let _gate = state
+        .network_gate
+        .try_lock()
+        .context("a network containment change is already running")?;
+    let audit = state.audit_only.load(Ordering::SeqCst);
+    let network: Arc<dyn NetworkController> = if audit {
+        Arc::new(AuditNetworkController)
+    } else {
+        Arc::clone(&state.network)
+    };
+    match request {
+        IpcRequest::BlockIp { ip } => {
+            let ip = sentinel_core::network_control::remote_block_address(&ip)?.to_string();
+            let requested = ip.clone();
+            task::spawn_blocking(move || network.block_remote_ip(&requested)).await??;
+            if !audit {
+                let mut status = state.network_status.lock().await;
+                if !status.blocked_ips.contains(&ip) {
+                    status.blocked_ips.push(ip);
+                    status.blocked_ips.sort_unstable();
+                }
+            }
+        }
+        IpcRequest::SetQuarantine { enabled } => {
+            let (result, observed) = task::spawn_blocking(move || {
+                let result = network.set_host_quarantine(enabled);
+                let observed = if audit {
+                    None
+                } else {
+                    Some(network.host_quarantine_state().unwrap_or_default())
+                };
+                (result, observed)
+            })
+            .await?;
+            if let Some(observed) = observed {
+                state.network_status.lock().await.quarantine = observed;
+            }
+            result?;
+            if !audit {
+                let expected = if enabled {
+                    QuarantineState::Active
+                } else {
+                    QuarantineState::Off
+                };
+                ensure!(
+                    observed == Some(expected),
+                    "could not verify host quarantine state"
+                );
+            }
+        }
+        _ => return Err(anyhow!("invalid network operation")),
+    }
+    Ok(IpcResponse::NetworkStatus(
+        network_status(state, audit).await,
+    ))
 }
 
 async fn inspect_target(target: String, is_file: bool, state: &State) -> Result<IpcResponse> {

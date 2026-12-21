@@ -93,6 +93,7 @@ async fn local_client_queries_alerts_and_controls_only_managed_pids() -> Result<
         processes,
         Arc::clone(&audit_only),
         None,
+        Arc::new(sentinel_core::AuditNetworkController),
     )
     .await?;
     let server = tokio::spawn(server.run());
@@ -101,6 +102,14 @@ async fn local_client_queries_alerts_and_controls_only_managed_pids() -> Result<
     #[cfg(windows)]
     let stream = tokio::net::windows::named_pipe::ClientOptions::new().open(endpoint)?;
     let mut client = Framed::new(stream, LinesCodec::new());
+
+    let block = exchange(&mut client, json!({"cmd":"block_ip","ip":"198.51.100.10"})).await?;
+    assert_eq!(block["type"], "network_status");
+    assert_eq!(block["dry_run"], true);
+    assert_eq!(block["blocked_ips"], json!([]));
+    let quarantine = exchange(&mut client, json!({"cmd":"set_quarantine","enabled":true})).await?;
+    assert_eq!(quarantine["dry_run"], true);
+    assert_eq!(quarantine["quarantine"], "off");
 
     let initial = exchange(&mut client, json!({"cmd":"ping"})).await?;
     assert_eq!(initial["mode"], "audit_only");

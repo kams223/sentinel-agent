@@ -1,0 +1,5 @@
+{
+  "sha256": ["17a27b1759f10d1f6f1f51a11c0efea550e2075c2c394259af4d3f855bbcc994"],
+  "ips": ["192.0.2.250", "2001:db8::250"],
+  "domains": ["phishing.sentinel-test.invalid"]
+}

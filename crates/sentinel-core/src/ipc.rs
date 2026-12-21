@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{Alert, ArtifactReport, TriageReport};
+use crate::{Alert, ArtifactReport, QuarantineState, TriageReport};
 
 pub const MAX_CHAT_QUESTION_BYTES: usize = 1000;
 
@@ -14,6 +14,9 @@ pub enum IpcRequest {
     InspectTarget { target: String, is_file: bool },
     ResumePid { pid: u32 },
     KillPid { pid: u32 },
+    GetNetworkStatus,
+    BlockIp { ip: String },
+    SetQuarantine { enabled: bool },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -35,6 +38,14 @@ pub struct DaemonStats {
     pub suspended_pids: Vec<u32>,
     pub resumed_processes: u64,
     pub terminated_processes: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NetworkStatus {
+    pub audit_only: bool,
+    pub quarantine: QuarantineState,
+    pub blocked_ips: Vec<String>,
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -59,6 +70,7 @@ pub enum IpcResponse {
         answer: String,
     },
     ArtifactReportResult(ArtifactReport),
+    NetworkStatus(NetworkStatus),
     Error {
         message: String,
     },

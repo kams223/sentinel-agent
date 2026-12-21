@@ -135,3 +135,6 @@ pub mod service;
 
 mod startup;
 pub use startup::{startup_registry_commands, startup_shortcut_command};
+
+mod firewall;
+pub use firewall::WindowsNetworkController;

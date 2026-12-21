@@ -56,6 +56,8 @@ pub enum SecurityEvent {
     SuspiciousEgress {
         process: ProcessContext,
         destination: SocketAddr,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     PromptInjectionDetected {
         source: String,

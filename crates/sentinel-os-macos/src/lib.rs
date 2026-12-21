@@ -41,3 +41,6 @@ fn send_signal(pid: u32, signal: Signal) -> Result<()> {
 pub fn effective_uid() -> u32 {
     nix::unistd::geteuid().as_raw()
 }
+
+mod firewall;
+pub use firewall::MacosNetworkController;
