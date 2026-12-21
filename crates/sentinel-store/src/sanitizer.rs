@@ -67,6 +67,11 @@ fn sanitize_with_home(alert: &Alert, home: Option<&Path>) -> Alert {
             report.target = REDACTED.into();
             report.sha256 = None;
             report.ai_summary = None;
+            if let Some(binary) = &mut report.reverse_engineering {
+                // Keep known capabilities and imports without exporting raw embedded strings.
+                binary.extracted_iocs.clear();
+                binary.sections.clear();
+            }
             for finding in &mut report.findings {
                 *finding = clean(finding);
             }

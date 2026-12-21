@@ -196,7 +196,16 @@ async fn artifact_advice_uses_findings_without_sending_the_target() -> Result<()
         "```text\nVerify the sender before proceeding. The destination looks deceptive.\n```"
             .into(),
     ));
-    let report = sentinel_core::inspect_url("https://private-token@127.0.0.1/document");
+    let mut report = sentinel_core::inspect_url("https://private-token@127.0.0.1/document");
+    report.reverse_engineering = Some(sentinel_core::ReverseEngineeringReport {
+        binary_format: "PE".into(),
+        architecture: "x86-64".into(),
+        entry_point: 4096,
+        sections: vec!["fixture-private-section".into()],
+        suspicious_imports: vec!["VirtualAllocEx".into()],
+        detected_capabilities: vec![sentinel_core::BinaryCapability::ProcessInjection],
+        extracted_iocs: vec!["https://private-indicator.example/path".into()],
+    });
     let summary = analyzer.summarize_artifact(&report).await?;
     let request = timeout(Duration::from_secs(4), server).await???;
     let evidence = request["messages"][1]["content"]
@@ -207,6 +216,13 @@ async fn artifact_advice_uses_findings_without_sending_the_target() -> Result<()
     assert_eq!(details["findings"].as_array().map(Vec::len), Some(2));
     assert!(!evidence.contains("private-token"));
     assert!(!evidence.contains("127.0.0.1"));
+    assert_eq!(
+        details["reverse_engineering"]["detected_capabilities"][0],
+        "process_injection"
+    );
+    assert_eq!(details["reverse_engineering"]["ioc_count"], 1);
+    assert!(!evidence.contains("fixture-private-section"));
+    assert!(!evidence.contains("private-indicator.example"));
     assert_eq!(
         summary,
         "Verify the sender before proceeding. The destination looks deceptive."

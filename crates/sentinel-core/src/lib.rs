@@ -25,3 +25,6 @@ pub use network_control::{AuditNetworkController, NetworkController, QuarantineS
 
 pub mod posture;
 pub use posture::{evaluate_posture, PostureCheck, PostureSignals, SystemPostureReport};
+
+pub mod reverser;
+pub use reverser::{reverse_engineer_bytes, BinaryCapability, ReverseEngineeringReport};

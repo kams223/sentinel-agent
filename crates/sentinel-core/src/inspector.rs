@@ -9,7 +9,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::{Host, Url};
 
-use crate::scan_text_for_prompt_injection;
+use crate::{
+    reverse_engineer_bytes, scan_text_for_prompt_injection, BinaryCapability,
+    ReverseEngineeringReport,
+};
 
 const FILE_LIMIT: u64 = 10 * 1024 * 1024;
 pub const MAX_INSPECTION_TARGET_BYTES: usize = 4096;
@@ -38,6 +41,8 @@ pub struct ArtifactReport {
     pub verdict: InspectionVerdict,
     pub findings: Vec<String>,
     pub ai_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reverse_engineering: Option<ReverseEngineeringReport>,
 }
 
 impl ArtifactReport {
@@ -50,6 +55,7 @@ impl ArtifactReport {
             verdict: InspectionVerdict::Safe,
             findings: Vec::new(),
             ai_summary: None,
+            reverse_engineering: None,
         }
     }
 
@@ -175,6 +181,22 @@ pub fn inspect_file(path: &Path) -> Result<ArtifactReport> {
     let mut bytes = Vec::new();
     (&mut file).take(FILE_LIMIT).read_to_end(&mut bytes)?;
     let mut report = inspect_bytes(path, &bytes);
+    if let Some(binary) = reverse_engineer_bytes(&bytes) {
+        use BinaryCapability::*;
+        for capability in &binary.detected_capabilities {
+            let (weight, finding) = match capability {
+                ProcessInjection => (24, "Imports include APIs associated with cross-process memory or injection."),
+                RansomwareEncryption => (8, "Imports include encryption APIs with legitimate and malicious uses."),
+                NetworkC2 => (8, "Imports include networking APIs that could support command-and-control traffic."),
+                PersistenceRegistry => (12, "Imports include Windows registry modification APIs."),
+                CredentialAccess => (24, "Imports include APIs that could access credentials or memory dumps."),
+                AntiAnalysis => (12, "Imports include debugging or debugger-detection APIs."),
+                PackedSection => (35, "A section name matches a known packer convention."),
+            };
+            report.flag(weight, finding);
+        }
+        report.reverse_engineering = Some(binary);
+    }
     if metadata.len() > FILE_LIMIT
         || opened.len() > FILE_LIMIT
         || file.metadata()?.len() > FILE_LIMIT

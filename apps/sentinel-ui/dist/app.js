@@ -617,6 +617,51 @@ async function ask(question) {
   }
 }
 
+const capabilityLabels = {
+  process_injection: "Process Injection",
+  ransomware_encryption: "Ransomware Encryption",
+  network_c2: "Network C2",
+  persistence_registry: "Registry Persistence",
+  credential_access: "Credential Access",
+  anti_analysis: "Anti-Analysis",
+  packed_section: "Packed Section",
+};
+
+function binaryList(title, entries) {
+  const details = node("details", "binary-list");
+  details.append(node("summary", "", title + " (" + entries.length + ")"));
+  const list = node("ul", "artifact-findings");
+  for (const entry of entries) {
+    list.append(node("li", "", entry));
+  }
+  details.append(list);
+  return details;
+}
+
+function binaryBreakdown(binary) {
+  const details = node("section", "binary-breakdown");
+  details.append(node("h4", "", "Static binary analysis"));
+  details.append(node("p", "artifact-score", binary.binary_format + " · " + binary.architecture));
+  if (Number.isSafeInteger(binary.entry_point) && binary.entry_point > 0) {
+    const label = binary.binary_format === "PE" ? "Entry point RVA" : "Entry point";
+    details.append(detailLine(label, "0x" + binary.entry_point.toString(16)));
+  }
+  if (binary.detected_capabilities.length) {
+    const badges = node("ul", "binary-capabilities");
+    badges.setAttribute("aria-label", "Possible capabilities");
+    for (const capability of binary.detected_capabilities) {
+      badges.append(node("li", "", capabilityLabels[capability] || capability));
+    }
+    details.append(badges, node("p", "artifact-score", "These static indicators can also appear in legitimate software."));
+  } else {
+    details.append(node("p", "artifact-score", "No tracked binary capabilities detected."));
+  }
+  if (binary.suspicious_imports.length) details.append(binaryList("Suspicious imports", binary.suspicious_imports));
+  if (binary.extracted_iocs.length) details.append(binaryList("Embedded indicators", binary.extracted_iocs));
+  if (binary.sections.length) details.append(binaryList("Sections", binary.sections));
+  return details;
+}
+
 function inspectionCard(report, showTarget = true) {
   const card = node("article", "artifact-inspection");
   const heading = node("div", "artifact-heading");
@@ -634,6 +679,7 @@ function inspectionCard(report, showTarget = true) {
   } else {
     card.append(node("p", "", "No static indicators found. This check cannot establish that an artifact is safe."));
   }
+  if (report.reverse_engineering) card.append(binaryBreakdown(report.reverse_engineering));
   if (report.ai_summary) card.append(detailLine("AI advice", report.ai_summary));
   else if (showTarget) card.append(node("p", "artifact-score", "AI advice unavailable."));
   return card;

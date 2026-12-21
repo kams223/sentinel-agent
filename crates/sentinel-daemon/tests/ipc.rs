@@ -201,6 +201,30 @@ async fn local_client_queries_alerts_and_controls_only_managed_pids() -> Result<
     assert_eq!(file_report["artifact_type"], "file");
     assert_eq!(file_report["sha256"].as_str().map(str::len), Some(64));
 
+    // An ELF header is enough to verify the new metadata crosses the local IPC boundary.
+    let mut elf = [0_u8; 64];
+    elf[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+    elf[16] = 2;
+    elf[18] = 62;
+    elf[20] = 1;
+    elf[52] = 64;
+    let fixture = directory.path().join("header.elf");
+    std::fs::write(&fixture, elf)?;
+    let binary_report = exchange(
+        &mut client,
+        json!({"cmd":"inspect_target","target":fixture,"is_file":true}),
+    )
+    .await?;
+    assert_eq!(binary_report["reverse_engineering"]["binary_format"], "ELF");
+    assert_eq!(
+        binary_report["reverse_engineering"]["architecture"],
+        "x86-64"
+    );
+    assert_eq!(
+        binary_report["reverse_engineering"]["detected_capabilities"],
+        json!([])
+    );
+
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());
     #[cfg(unix)]
