@@ -1,6 +1,11 @@
 //! Polls the operating system's process table for behavioral telemetry.
 
 mod clipboard_guard;
+mod downloads_guard;
+mod persistence_guard;
+
+pub use downloads_guard::DownloadsGuardMonitor;
+pub use persistence_guard::PersistenceGuardMonitor;
 mod network;
 
 pub use clipboard_guard::ClipboardGuardMonitor;

@@ -51,7 +51,8 @@ fn sanitize_with_home(alert: &Alert, home: Option<&Path>) -> Alert {
     sanitized.title = clean(&sanitized.title);
     sanitized.action_taken = sanitized.action_taken.as_deref().map(clean);
     match &mut sanitized.event {
-        SecurityEvent::ArtifactInspected { report } => {
+        SecurityEvent::ArtifactInspected { report }
+        | SecurityEvent::MaliciousDownloadDetected { report } => {
             report.target = REDACTED.into();
             report.sha256 = None;
             report.ai_summary = None;
@@ -81,6 +82,16 @@ fn sanitize_with_home(alert: &Alert, home: Option<&Path>) -> Alert {
             clean_process(child);
             *parent_name = clean(parent_name);
             *reason = clean(reason);
+        }
+        SecurityEvent::PersistenceModified {
+            mechanism,
+            entry_name,
+            target_command,
+            ..
+        } => {
+            *mechanism = clean(mechanism);
+            *entry_name = clean(entry_name);
+            *target_command = REDACTED.into();
         }
         SecurityEvent::RansomwareBehaviorDetected {
             indicator, details, ..

@@ -98,10 +98,15 @@ function processFor(event) {
 }
 
 function pidFor(event) {
-  return processFor(event)?.pid ?? event?.RansomwareBehaviorDetected?.pid;
+  return processFor(event)?.pid ?? event?.RansomwareBehaviorDetected?.pid ??
+    event?.PersistenceModified?.pid;
 }
 
 function contextFor(event, process) {
+  const download = event?.MaliciousDownloadDetected?.report;
+  if (download) return download.target.split(/[\\/]/).pop();
+  const startup = event?.PersistenceModified;
+  if (startup) return startup.mechanism + " · " + (startup.entry_name || "(default)");
   const ransomware = event?.RansomwareBehaviorDetected;
   if (ransomware) return ransomware.indicator + " · " + ransomware.details;
   const injection = event?.PromptInjectionDetected;
@@ -202,7 +207,15 @@ function alertCard({ alert, triage_report }, eligible) {
   const context = contextFor(alert.event, process);
   if (context) card.append(node("p", "alert-context", context));
   const inspection = alert.event?.ArtifactInspected?.report;
-  card.append(inspection ? inspectionCard(inspection, false) : triageDetails(id, triage_report));
+  const download = alert.event?.MaliciousDownloadDetected?.report;
+  const startup = alert.event?.PersistenceModified;
+  if (inspection || download) card.append(inspectionCard(inspection || download, false));
+  if (startup) {
+    const target = node("div", "artifact-inspection");
+    target.append(detailLine("Startup target", startup.target_command || "No command recorded"));
+    card.append(target);
+  }
+  if (!inspection) card.append(triageDetails(id, triage_report));
 
   const result = resolved.get(id);
   const error = actionErrors.get(id);

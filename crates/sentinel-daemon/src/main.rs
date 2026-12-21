@@ -14,7 +14,8 @@ use sentinel_core::{evaluate_event, Alert, SecurityEvent, TelemetryProvider, Thr
 use sentinel_daemon::ipc::{IpcServer, ManagedProcesses, DEFAULT_ENDPOINT};
 use sentinel_store::{sanitize_alert, AlertStore};
 use sentinel_telemetry::{
-    ClipboardGuardMonitor, NetworkTelemetryMonitor, ProcessTelemetryMonitor, DEFAULT_POLL_INTERVAL,
+    ClipboardGuardMonitor, DownloadsGuardMonitor, NetworkTelemetryMonitor, PersistenceGuardMonitor,
+    ProcessTelemetryMonitor, DEFAULT_POLL_INTERVAL,
 };
 use serde::Serialize;
 use tokio::{signal, sync::mpsc, task};
@@ -62,6 +63,14 @@ struct Args {
     /// Deploy canaries and watch writes in existing Desktop and Documents directories.
     #[arg(long)]
     protect_user_dirs: bool,
+
+    /// Watch this directory instead of the daemon account's Downloads directory.
+    #[arg(long)]
+    downloads_dir: Option<PathBuf>,
+
+    /// Disable automatic static inspection of completed downloads.
+    #[arg(long)]
+    disable_downloads_guard: bool,
 
     /// Interval between process snapshots in milliseconds.
     #[arg(long, default_value_t = DEFAULT_POLL_INTERVAL.as_millis() as u64, value_parser = clap::value_parser!(u64).range(1..))]
@@ -172,6 +181,12 @@ async fn run_daemon(
     };
     let network_monitor = NetworkTelemetryMonitor;
     let clipboard_guard = ClipboardGuardMonitor;
+    let downloads_guard = DownloadsGuardMonitor {
+        directory: args.downloads_dir,
+    };
+    let persistence_guard = PersistenceGuardMonitor;
+    let downloads_tx = tx.clone();
+    let persistence_tx = tx.clone();
     let process_tx = tx.clone();
     let network_tx = tx.clone();
     if let Some(analyzer) = &analyzer {
@@ -187,9 +202,19 @@ async fn run_daemon(
         result = ipc.run() => result.context("local IPC server failed"),
         result = monitor.start_stream(process_tx) => result.context("process telemetry monitor failed"),
         result = network_monitor.start_stream(network_tx) => result.context("network telemetry monitor failed"),
+        result = persistence_guard.start_stream(persistence_tx) => result.context("startup persistence guard failed"),
+        _ = run_downloads_guard(downloads_guard, downloads_tx), if !args.disable_downloads_guard => Ok(()),
         result = clipboard_guard.start_stream(tx), if !args.disable_clipboard_guard => result.context("clipboard guard failed"),
         result = run_telemetry(rx, store, analyzer, processes, audit_only) => result,
     }
+}
+
+async fn run_downloads_guard(monitor: DownloadsGuardMonitor, tx: mpsc::Sender<SecurityEvent>) {
+    if let Err(error) = monitor.start_stream(tx).await {
+        eprintln!("warning: Downloads guard unavailable: {error:#}");
+    }
+    // Optional Downloads coverage must not interrupt the other monitors.
+    std::future::pending::<()>().await;
 }
 
 async fn watch_user_dirs(
@@ -268,6 +293,17 @@ async fn run_telemetry(
         };
 
         let (title, pid) = match &event {
+            SecurityEvent::MaliciousDownloadDetected { report } => {
+                let title = if report.verdict == sentinel_core::InspectionVerdict::Dangerous {
+                    "Dangerous download detected"
+                } else {
+                    "Suspicious download detected"
+                };
+                (title.into(), None)
+            }
+            SecurityEvent::PersistenceModified { pid, .. } => {
+                ("Startup entry changed".into(), *pid)
+            }
             SecurityEvent::RansomwareBehaviorDetected { pid, .. } => {
                 ("Ransomware behavior detected".into(), *pid)
             }

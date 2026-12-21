@@ -32,6 +32,15 @@ pub enum SecurityEvent {
     ProcessSpawned {
         process: ProcessContext,
     },
+    PersistenceModified {
+        mechanism: String,
+        entry_name: String,
+        target_command: String,
+        pid: Option<u32>,
+    },
+    MaliciousDownloadDetected {
+        report: ArtifactReport,
+    },
     RansomwareBehaviorDetected {
         pid: Option<u32>,
         indicator: String,

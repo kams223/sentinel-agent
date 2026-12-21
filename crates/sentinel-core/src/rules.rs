@@ -327,8 +327,69 @@ pub fn scan_text_for_prompt_injection(text: &str) -> Option<(ThreatSeverity, Str
     }
 }
 
+fn high_risk_startup_target(command: &str) -> bool {
+    let command = command.to_ascii_lowercase().replace('\\', "/");
+    let interpreters = [
+        "powershell",
+        "pwsh",
+        "cmd",
+        "wscript",
+        "mshta",
+        "bash",
+        "sh",
+        "python",
+        "python3",
+        "curl",
+        "rundll32",
+        "regsvr32",
+    ];
+    command
+        .split(|ch: char| {
+            ch.is_whitespace() || matches!(ch, '"' | '\'' | ';' | '|' | '&' | '=' | '(' | ')')
+        })
+        .filter(|part| !part.is_empty())
+        .any(|part| {
+            let name = part
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .trim_start_matches(['-', '@', '+', '!', ':']);
+            let versioned_python = name.strip_prefix("python").is_some_and(|suffix| {
+                suffix.starts_with(|ch: char| ch.is_ascii_digit())
+                    && suffix.chars().all(|ch| ch.is_ascii_digit() || ch == '.')
+            });
+            versioned_python
+                || matches_binary(name, &interpreters)
+                || part.contains("/temp/")
+                || part.contains("/appdata/")
+                || part.contains("/tmp/")
+                || part.ends_with("/temp")
+                || part.ends_with("/appdata")
+                || part.ends_with("/tmp")
+                || part.starts_with("temp/")
+                || part.starts_with("appdata/")
+                || part.starts_with("%temp%")
+                || part.starts_with("%tmp%")
+                || part.starts_with("%appdata%")
+                || part.starts_with("%localappdata%")
+                || part.starts_with("$tmpdir")
+        })
+}
+
 pub fn evaluate_event(event: &SecurityEvent) -> Option<ThreatSeverity> {
     match event {
+        SecurityEvent::PersistenceModified { target_command, .. } => {
+            Some(if high_risk_startup_target(target_command) {
+                ThreatSeverity::Critical
+            } else {
+                ThreatSeverity::High
+            })
+        }
+        SecurityEvent::MaliciousDownloadDetected { report } => match report.verdict {
+            crate::InspectionVerdict::Suspicious => Some(ThreatSeverity::High),
+            crate::InspectionVerdict::Dangerous => Some(ThreatSeverity::Critical),
+            crate::InspectionVerdict::Safe => None,
+        },
         SecurityEvent::CanaryTriggered { .. }
         | SecurityEvent::RapidEnumerationBurst { .. }
         | SecurityEvent::RansomwareBehaviorDetected { .. } => Some(ThreatSeverity::Critical),

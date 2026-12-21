@@ -332,3 +332,50 @@ fn file_velocity_counts_distinct_paths_within_one_second() {
         )
         .is_none());
 }
+
+#[test]
+fn startup_risk_flags_interpreters_and_temporary_paths() {
+    for (command, critical) in [
+        (r#""C:\Program Files\App\app.exe" --background"#, false),
+        (
+            r#""C:\Windows\System32\WindowsPowerShell\v1.0\PowerShell.EXE" -NoProfile"#,
+            true,
+        ),
+        (r"C:\Users\Alice\AppData\Local\tool.exe", true),
+        ("~/bin/tool --verbose", false),
+        ("/tmp/launch-tool", true),
+        ("/usr/bin/python3 worker.py", true),
+    ] {
+        let event = SecurityEvent::PersistenceModified {
+            mechanism: "Startup".into(),
+            entry_name: "Example".into(),
+            target_command: command.into(),
+            pid: None,
+        };
+        let severity = evaluate_event(&event);
+        assert!(
+            if critical {
+                matches!(severity, Some(ThreatSeverity::Critical))
+            } else {
+                matches!(severity, Some(ThreatSeverity::High))
+            },
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn download_verdict_maps_to_alert_severity() {
+    let mut report = crate::inspect_url("https://127.0.0.1");
+    assert!(matches!(
+        evaluate_event(&SecurityEvent::MaliciousDownloadDetected {
+            report: report.clone()
+        }),
+        Some(ThreatSeverity::High)
+    ));
+    report.verdict = crate::InspectionVerdict::Dangerous;
+    assert!(matches!(
+        evaluate_event(&SecurityEvent::MaliciousDownloadDetected { report }),
+        Some(ThreatSeverity::Critical)
+    ));
+}
