@@ -20,6 +20,7 @@ pub enum IpcRequest {
     KillPid { pid: u32 },
     GetNetworkStatus,
     GetPostureReport,
+    GetMitreCoverage,
     ExportForensicBundle,
     BlockIp { ip: String },
     SetQuarantine { enabled: bool },
@@ -76,11 +77,16 @@ pub enum IpcResponse {
     },
     ChatReply {
         answer: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        executed_sql: Option<String>,
+        #[serde(default)]
+        matched_rows: usize,
     },
     ArtifactReportResult(ArtifactReport),
     EnrichmentResult(EnrichmentReport),
     NetworkStatus(NetworkStatus),
     PostureReport(SystemPostureReport),
+    MitreCoverage(crate::mitre::MitreCoverageSummary),
     ForensicBundleExported {
         path: String,
     },

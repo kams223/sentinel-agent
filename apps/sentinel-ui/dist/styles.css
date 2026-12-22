@@ -352,3 +352,19 @@ button:disabled { cursor: wait; opacity: .6; }
 .enrichment-button { padding: 4px 8px; border: 1px solid #47716b; border-radius: 6px; background: #173334; color: #bde5dc; font-size: 10px; }
 .enrichment-result { overflow-wrap: anywhere; margin-top: 4px; font-size: 11px; }
 .enrichment-result p { margin: 3px 0; }
+
+.coverage-controls { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; align-items: start; }
+.coverage-controls .posture-card { grid-column: auto; }
+.coverage-controls .posture-card[open] { grid-column: 1 / -1; }
+.mitre-card summary { color: #a1e8c6; }
+#mitre-tactics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; list-style: none; padding: 0; margin: 6px 0 0; max-height: 155px; overflow: auto; }
+.mitre-tactic { display: grid; grid-template-columns: 1fr auto; gap: 3px; padding: 5px; font-size: 11px; border: 1px solid var(--line); border-radius: 6px; }
+.mitre-hits { color: var(--muted); font-variant-numeric: tabular-nums; }
+.mitre-active, .mitre-inactive { grid-column: 1 / -1; }
+.mitre-active { color: #a1e8c6; }
+.mitre-inactive { color: var(--muted); }
+.hunt-suggestions { margin: 5px 0; }
+.chat-answer > p { margin: 0; }
+.hunt-audit { margin-top: 5px; font-size: 11px; }
+.hunt-audit summary { cursor: pointer; color: #a1e8c6; }
+.hunt-audit pre { margin: 5px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }

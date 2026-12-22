@@ -44,11 +44,18 @@
           <div><dt>Suspended</dt><dd id="suspended-count">—</dd></div>
           <div><dt>Resolved</dt><dd id="resolved-count" title="Processes resumed or terminated since the daemon started">—</dd></div>
         </dl>
-        <details class="posture-card" id="posture-card">
-          <summary><span>Security Score</span><strong id="posture-score">—</strong></summary>
-          <p id="posture-status">Waiting for checks…</p>
-          <ul id="posture-checks"></ul>
-        </details>
+        <div class="coverage-controls">
+          <details class="posture-card" id="posture-card">
+            <summary><span>Security Score</span><strong id="posture-score">—</strong></summary>
+            <p id="posture-status">Waiting for checks…</p>
+            <ul id="posture-checks"></ul>
+          </details>
+          <details class="posture-card mitre-card" id="mitre-card">
+            <summary>MITRE ATT&amp;CK</summary>
+            <p id="mitre-status" role="status">Loading detection coverage…</p>
+            <ul id="mitre-tactics" aria-label="ATT&amp;CK tactics"></ul>
+          </details>
+        </div>
         <div class="network-controls">
           <strong id="isolated-banner" hidden>ISOLATED</strong>
           <button id="quarantine-button" type="button" disabled>Isolate Host</button>
@@ -81,8 +88,13 @@
         <ol class="alert-list" id="alert-list" hidden></ol>
       </section>
       <footer class="chat">
-        <details class="chat-drawer" id="chat-drawer" hidden>
+        <details class="chat-drawer" id="chat-drawer">
           <summary>Ask Sentinel</summary>
+          <div class="chat-suggestions hunt-suggestions" aria-label="Threat hunting starters">
+            <button type="button">Hunt unsigned external connections</button>
+            <button type="button">Show critical alerts this week</button>
+            <button type="button">Summarize MITRE tactics hit</button>
+          </div>
           <div id="chat-thread" class="chat-thread" role="log" aria-label="Ask Sentinel conversation"></div>
         </details>
         <p class="sandbox-hint">Sentinel Sandbox · Drop a file or paste a link</p>

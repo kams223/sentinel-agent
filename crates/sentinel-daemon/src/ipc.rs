@@ -115,6 +115,7 @@ struct State {
     analyzer: Option<Arc<ForensicAnalyzer>>,
     enricher: Option<ThreatEnricher>,
     inspections: tokio::sync::Semaphore,
+    hunts: tokio::sync::Semaphore,
     network: Arc<dyn NetworkController>,
     network_gate: tokio::sync::Mutex<()>,
     network_status: tokio::sync::Mutex<NetworkStatus>,
@@ -154,6 +155,7 @@ impl IpcServer {
                 analyzer,
                 enricher,
                 inspections: tokio::sync::Semaphore::new(2),
+                hunts: tokio::sync::Semaphore::new(1),
                 network,
                 posture,
                 telemetry,
@@ -218,6 +220,13 @@ async fn dispatch(request: IpcRequest, state: &State) -> Result<IpcResponse> {
                 .enrich_cached(&state.store, state.analyzer.as_deref(), &ioc, ioc_type)
                 .await?;
             Ok(IpcResponse::EnrichmentResult(report))
+        }
+        IpcRequest::GetMitreCoverage => {
+            let store = Arc::clone(&state.store);
+            let signals = state.posture.mitre_signals();
+            let coverage =
+                task::spawn_blocking(move || store.get_mitre_coverage(signals)).await??;
+            Ok(IpcResponse::MitreCoverage(coverage))
         }
         IpcRequest::GetPostureReport => Ok(IpcResponse::PostureReport(
             state
@@ -302,11 +311,33 @@ async fn dispatch(request: IpcRequest, state: &State) -> Result<IpcResponse> {
                 .analyzer
                 .as_ref()
                 .context("Ask Sentinel is disabled")?;
+            let _permit = state
+                .hunts
+                .try_acquire()
+                .context("Another hunt is already running")?;
             let store = Arc::clone(&state.store);
-            let alerts = task::spawn_blocking(move || store.get_recent_alerts(10)).await??;
+            let signals = state.posture.mitre_signals();
+            let (alerts, coverage) = task::spawn_blocking(move || {
+                let alerts = store.get_recent_alerts(10)?;
+                let coverage = store.get_mitre_coverage(signals).ok();
+                anyhow::Ok((alerts, coverage))
+            })
+            .await??;
             let mode = mode_name(state.audit_only.load(Ordering::SeqCst));
-            let answer = analyzer.chat_with_context(question, &alerts, mode).await?;
-            Ok(IpcResponse::ChatReply { answer })
+            let reply = analyzer
+                .chat_with_context(
+                    question,
+                    &alerts,
+                    mode,
+                    Arc::clone(&state.store),
+                    coverage.as_ref(),
+                )
+                .await?;
+            Ok(IpcResponse::ChatReply {
+                answer: reply.answer,
+                executed_sql: reply.executed_sql,
+                matched_rows: reply.matched_rows,
+            })
         }
         IpcRequest::InspectTarget { target, is_file } => {
             inspect_target(target, is_file, state).await

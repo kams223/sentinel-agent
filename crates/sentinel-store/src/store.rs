@@ -47,6 +47,16 @@ impl AlertStore {
         })
     }
 
+    pub(crate) fn database_path(&self) -> Result<String> {
+        self.connection
+            .lock()
+            .map_err(|_| anyhow!("alert database lock poisoned"))?
+            .path()
+            .filter(|path| !path.is_empty())
+            .map(str::to_owned)
+            .context("Hunting requires a file-backed alert database")
+    }
+
     pub fn get_ioc_enrichment(&self, ioc: &str, kind: IocType) -> Result<Option<EnrichmentReport>> {
         let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
         let connection = self
@@ -96,6 +106,25 @@ impl AlertStore {
             params![alert.id, seconds, elapsed.subsec_nanos(), payload],
         )?;
         Ok(())
+    }
+
+    pub fn get_mitre_coverage(
+        &self,
+        signals: sentinel_core::mitre::MitreSignals,
+    ) -> Result<sentinel_core::mitre::MitreCoverageSummary> {
+        let mut summary = sentinel_core::mitre::MitreCoverageSummary::new(signals);
+        let reader = Connection::open_with_flags(
+            self.database_path()?,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        let mut statement =
+            reader.prepare("SELECT json_extract(payload, '$.event') FROM alerts")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let event = serde_json::from_str(&row.get::<_, String>(0)?)?;
+            summary.record_event(&event);
+        }
+        Ok(summary)
     }
 
     pub fn get_recent_alerts(&self, limit: usize) -> Result<Vec<Alert>> {

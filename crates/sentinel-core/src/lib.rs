@@ -2,6 +2,7 @@
 
 pub mod events;
 pub mod ipc;
+pub mod mitre;
 pub mod rules;
 pub mod traits;
 pub mod triage;

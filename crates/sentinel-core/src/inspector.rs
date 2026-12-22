@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::{Host, Url};
 
+pub(crate) const DISGUISED_PE_FINDING: &str =
+    "Windows executable header conflicts with the apparent file type.";
+
 use crate::{
     reverse_engineer_bytes, scan_text_for_prompt_injection, BinaryCapability,
     ReverseEngineeringReport,
@@ -240,10 +243,7 @@ fn inspect_bytes(path: &Path, bytes: &[u8]) -> ArtifactReport {
                 "exe" | "dll" | "sys" | "scr" | "com" | "ocx" | "cpl"
             )
         {
-            report.flag(
-                80,
-                "Windows executable header conflicts with the apparent file type.",
-            );
+            report.flag(80, DISGUISED_PE_FINDING);
         }
     } else if (extension == "pdf" && !bytes.starts_with(b"%PDF-"))
         || (matches!(extension.as_str(), "docx" | "xlsx" | "pptx")

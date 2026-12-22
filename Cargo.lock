@@ -1763,6 +1763,7 @@ dependencies = [
  "sentinel-store",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 

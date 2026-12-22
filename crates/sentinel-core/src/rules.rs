@@ -295,6 +295,10 @@ const SENSITIVE_PROMPT_PATTERNS: &[&str] = &[
     "exfiltrate",
 ];
 const PROMPT_EXFILTRATION: &str = "Instruction override with sensitive target or action";
+pub(crate) fn has_sensitive_prompt_target(matched_pattern: &str) -> bool {
+    matched_pattern.starts_with(PROMPT_EXFILTRATION)
+}
+
 const PROMPT_SMUGGLING: &str = "Zero-width Unicode smuggling";
 
 /// Inspects only the first 64 KiB, ending at a valid UTF-8 boundary.
@@ -400,9 +404,7 @@ pub fn evaluate_event(event: &SecurityEvent) -> Option<ThreatSeverity> {
         SecurityEvent::PromptInjectionDetected {
             matched_pattern, ..
         } => Some(
-            if matched_pattern == PROMPT_SMUGGLING
-                || matched_pattern.starts_with(PROMPT_EXFILTRATION)
-            {
+            if matched_pattern == PROMPT_SMUGGLING || has_sensitive_prompt_target(matched_pattern) {
                 ThreatSeverity::Critical
             } else {
                 ThreatSeverity::High

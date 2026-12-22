@@ -7,7 +7,7 @@ edition.workspace = true
 anyhow.workspace = true
 dirs = "6"
 regex = "1"
-rusqlite = { version = "0.44", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled", "functions", "hooks", "limits"] }
 sentinel-core = { path = "../sentinel-core" }
 serde_json = "1"
 

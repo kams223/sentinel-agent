@@ -69,6 +69,12 @@ async fn enrich_ioc(ioc: String, ioc_type: String) -> Result<Value, String> {
 }
 
 #[tauri::command]
+async fn get_mitre_coverage() -> Result<Value, String> {
+    let response = ipc_client::send(IpcRequest::GetMitreCoverage).await?;
+    serde_json::to_value(response).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 async fn get_posture_report() -> Result<Value, String> {
     let response = ipc_client::send(IpcRequest::GetPostureReport).await?;
     serde_json::to_value(response).map_err(|error| error.to_string())
@@ -194,6 +200,7 @@ pub fn run() -> tauri::Result<()> {
             inspect_artifact,
             get_network_status,
             get_posture_report,
+            get_mitre_coverage,
             enrich_ioc,
             export_forensic_bundle,
             block_remote_ip,

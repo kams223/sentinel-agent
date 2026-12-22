@@ -122,6 +122,14 @@ async fn local_client_queries_alerts_and_controls_only_managed_pids() -> Result<
     assert_eq!(posture["type"], "posture_report");
     assert_eq!(posture["checks"][0]["passed"], false);
 
+    let coverage = exchange(&mut client, json!({"cmd":"get_mitre_coverage"})).await?;
+    assert_eq!(coverage["type"], "mitre_coverage");
+    let tactics = coverage["tactics"].as_array().context("missing tactics")?;
+    assert_eq!(tactics.len(), 9);
+    assert!(tactics.iter().any(|tactic| {
+        tactic["tactic"] == "Credential Access" && tactic["historical_hits"] == 1
+    }));
+
     let initial = exchange(&mut client, json!({"cmd":"ping"})).await?;
     assert_eq!(initial["mode"], "audit_only");
     let pong = exchange(&mut client, json!({"cmd":"set_mode","audit_only":false})).await?;

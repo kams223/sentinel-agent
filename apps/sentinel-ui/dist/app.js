@@ -402,6 +402,49 @@ async function refresh() {
   }
 }
 
+const mitreCard = document.querySelector("#mitre-card");
+const mitreStatus = document.querySelector("#mitre-status");
+const mitreTactics = document.querySelector("#mitre-tactics");
+let mitreLoading = false;
+let lastMitreReport;
+
+async function refreshMitre() {
+  if (!mitreCard.open || mitreLoading) return;
+  mitreLoading = true;
+  try {
+    const report = await invoke("get_mitre_coverage");
+    if (report?.type !== "mitre_coverage" || !Array.isArray(report.tactics)) {
+      throw new Error("Coverage report unavailable");
+    }
+    mitreStatus.textContent = "Historical hits reflect stored alerts.";
+    const signature = JSON.stringify(report);
+    if (signature === lastMitreReport) return;
+    lastMitreReport = signature;
+    mitreTactics.replaceChildren();
+    for (const tactic of report.tactics) {
+      const item = node("li", "mitre-tactic");
+      item.append(node("strong", "", tactic.tactic));
+      item.append(node("span", "mitre-hits", tactic.historical_hits + (tactic.historical_hits === 1 ? " hit" : " hits")));
+      for (const defense of tactic.defenses) {
+        const label = defense.rule + (defense.technique_id ? " · " + defense.technique_id : "");
+        item.append(node("span", defense.active ? "mitre-active" : "mitre-inactive",
+          (defense.active ? "" : "Off · ") + label));
+      }
+      if (!tactic.defenses.length) item.append(node("span", "mitre-inactive", "No mapped rule"));
+      mitreTactics.append(item);
+    }
+  } catch {
+    mitreStatus.textContent = "Detection coverage is unavailable.";
+    mitreTactics.replaceChildren();
+    lastMitreReport = undefined;
+  } finally {
+    mitreLoading = false;
+  }
+}
+
+mitreCard.addEventListener("toggle", () => { void refreshMitre(); });
+setInterval(() => { void refreshMitre(); }, 15000);
+
 function renderPosture() {
   exportButton.disabled = exporting || mode === "offline" || mode === "connecting";
   exportButton.textContent = exporting ? "Exporting…" : "Export Report";
@@ -614,7 +657,16 @@ async function ask(question) {
     if (reply?.type !== "chat_reply" || typeof reply.answer !== "string") {
       throw new Error("Sentinel returned an unexpected reply.");
     }
-    thinking.replaceWith(node("p", "chat-message chat-answer", reply.answer));
+    const answer = node("div", "chat-message chat-answer");
+    answer.append(node("p", "", reply.answer));
+    if (typeof reply.executed_sql === "string") {
+      const audit = node("details", "hunt-audit");
+      const count = reply.matched_rows ?? 0;
+      audit.append(node("summary", "", "View SQL · " + count + (count === 1 ? " result row" : " result rows")));
+      audit.append(node("pre", "", reply.executed_sql));
+      answer.append(audit);
+    }
+    thinking.replaceWith(answer);
   } catch (error) {
     thinking.replaceWith(node("p", "chat-message chat-error", message(error)));
     if (!chatInput.value) chatInput.value = question;

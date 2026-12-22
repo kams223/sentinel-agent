@@ -1,5 +1,6 @@
 //! Local telemetry storage for Sentinel.
 
+pub mod hunter;
 pub mod sanitizer;
 mod store;
 

@@ -62,6 +62,13 @@ async fn parses_plain_and_fenced_reports_from_chat_completions() -> Result<()> {
 }
 
 async fn serve_completion(listener: TcpListener, content: String) -> Result<serde_json::Value> {
+    serve_next_completion(&listener, content).await
+}
+
+async fn serve_next_completion(
+    listener: &TcpListener,
+    content: String,
+) -> Result<serde_json::Value> {
     let (stream, _) = listener.accept().await?;
     let mut stream = BufReader::new(stream);
     let mut request = String::new();
@@ -111,9 +118,21 @@ async fn chat_sends_sanitized_context_and_warm_up_uses_one_token() -> Result<()>
     evidence.title = "Canary touched with API_TOKEN=private-test-token".into();
     let answer = "A canary file was touched. The daemon is in audit-only mode.";
     let fenced = format!("```text\n{answer}\n```");
-    let server = tokio::spawn(serve_completion(listener, fenced));
+    let server = tokio::spawn(async move {
+        let plan = json!({"sql": "SELECT id, title, timestamp FROM alerts"}).to_string();
+        let planning_request = serve_next_completion(&listener, plan).await?;
+        assert!(planning_request["messages"][0]["content"]
+            .as_str()
+            .is_some_and(|prompt| prompt.contains("event_json")));
+        serve_next_completion(&listener, fenced).await
+    });
+    let dir = tempfile::tempdir()?;
+    let store = std::sync::Arc::new(sentinel_store::AlertStore::open(
+        dir.path().join("chat.db"),
+    )?);
+    store.insert_alert(&evidence)?;
     let reply = analyzer
-        .chat_with_context("What happened?", &[evidence], "audit_only")
+        .chat_with_context("What happened?", &[evidence], "audit_only", store, None)
         .await?;
     let request = timeout(Duration::from_secs(4), server).await???;
     let content = request["messages"][1]["content"]
@@ -124,7 +143,17 @@ async fn chat_sends_sanitized_context_and_warm_up_uses_one_token() -> Result<()>
     assert_eq!(context["daemon_mode"], "audit_only");
     assert_eq!(context["question"], "What happened?");
     assert_eq!(context["recent_alerts"][0]["id"], "test-alert");
-    assert_eq!(reply, format!("Sentinel is in Audit Only mode. {answer}"));
+    assert_eq!(context["hunt_rows"][0]["id"], "test-alert");
+    assert_eq!(context["hunt_status"], "completed");
+    assert_eq!(reply.matched_rows, 1);
+    assert_eq!(
+        reply.executed_sql.as_deref(),
+        Some("SELECT * FROM (\nSELECT id, title, timestamp FROM alerts\n) LIMIT 50")
+    );
+    assert_eq!(
+        reply.answer,
+        format!("Sentinel is in Audit Only mode. {answer}")
+    );
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let analyzer = ForensicAnalyzer::with_timeout(config(&listener)?, Duration::from_secs(3))?;

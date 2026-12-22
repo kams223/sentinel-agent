@@ -20,25 +20,26 @@ static TOKEN: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|| {
     )
 });
 
+static HOME: LazyLock<Option<Regex>> =
+    LazyLock::new(|| dirs::home_dir().and_then(|path| home_pattern(&path).ok().flatten()));
+
 /// Returns a redacted copy suitable for telemetry. Keeps the original intact.
 pub fn sanitize_alert(alert: &Alert) -> Alert {
-    sanitize_with_home(alert, dirs::home_dir().as_deref())
+    sanitize_with_home(alert, HOME.as_ref())
 }
 
 pub(crate) fn sanitize_triage_report(report: &mut sentinel_core::TriageReport) {
-    let home = dirs::home_dir().and_then(|path| home_pattern(&path).ok().flatten());
     for value in [
         &mut report.attack_pattern,
         &mut report.plain_english_summary,
         &mut report.recommended_action,
     ] {
-        *value = sanitize_text(value, home.as_ref());
+        *value = sanitize_text(value, HOME.as_ref());
     }
 }
 
-fn sanitize_with_home(alert: &Alert, home: Option<&Path>) -> Alert {
-    let home = home.and_then(|path| home_pattern(path).ok().flatten());
-    let clean = |value: &str| sanitize_text(value, home.as_ref());
+fn sanitize_with_home(alert: &Alert, home: Option<&Regex>) -> Alert {
+    let clean = |value: &str| sanitize_text(value, home);
     let clean_path = |path: &Path| PathBuf::from(clean(&path.to_string_lossy()));
     let clean_process = |process: &mut ProcessContext| {
         process.name = clean(&process.name);
@@ -71,6 +72,9 @@ fn sanitize_with_home(alert: &Alert, home: Option<&Path>) -> Alert {
                 // Keep known capabilities and imports without exporting raw embedded strings.
                 binary.extracted_iocs.clear();
                 binary.sections.clear();
+                for import in &mut binary.suspicious_imports {
+                    *import = clean(import);
+                }
             }
             for finding in &mut report.findings {
                 *finding = clean(finding);

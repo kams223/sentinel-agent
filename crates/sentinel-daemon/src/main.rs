@@ -193,6 +193,9 @@ async fn run_daemon(
     } else {
         None
     };
+    posture
+        .file_velocity
+        .store(_user_watcher.is_some(), Ordering::Relaxed);
     let polling_monitor = ProcessTelemetryMonitor {
         poll_interval: Duration::from_millis(args.process_poll_ms),
         ..ProcessTelemetryMonitor::default()

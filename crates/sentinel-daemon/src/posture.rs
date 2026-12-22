@@ -12,6 +12,7 @@ const OS_REFRESH: Duration = Duration::from_secs(30);
 pub struct PostureMonitor {
     pub downloads_guard: AtomicBool,
     pub clipboard_guard: AtomicBool,
+    pub file_velocity: AtomicBool,
     canary_paths: OnceLock<Vec<PathBuf>>,
     os: RwLock<Option<OsSample>>,
 }
@@ -25,6 +26,18 @@ struct OsSample {
 impl PostureMonitor {
     pub fn set_canary_paths(&self, paths: Vec<PathBuf>) {
         let _ = self.canary_paths.set(paths);
+    }
+
+    pub fn mitre_signals(&self) -> sentinel_core::mitre::MitreSignals {
+        sentinel_core::mitre::MitreSignals {
+            canaries: self
+                .canary_paths
+                .get()
+                .is_some_and(|paths| !paths.is_empty()),
+            downloads: self.downloads_guard.load(Ordering::Relaxed),
+            clipboard: self.clipboard_guard.load(Ordering::Relaxed),
+            file_velocity: self.file_velocity.load(Ordering::Relaxed),
+        }
     }
 
     pub async fn snapshot(&self, audit_only: bool) -> SystemPostureReport {
