@@ -19,6 +19,8 @@ pub async fn send(request: IpcRequest) -> Result<IpcResponse, String> {
             | IpcRequest::ExportForensicBundle
     ) {
         Duration::from_secs(90)
+    } else if matches!(&request, IpcRequest::ReloadCustomRules) {
+        Duration::from_secs(15)
     } else if matches!(&request, IpcRequest::AskSentinel { .. }) {
         CHAT_TIMEOUT
     } else if matches!(&request, IpcRequest::InspectTarget { .. } | IpcRequest::ScanProcessMemory { .. }) {

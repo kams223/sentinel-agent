@@ -176,6 +176,7 @@ impl AlertStore {
         &self,
         alert_id: &str,
         report: &sentinel_core::MemoryScanReport,
+        severity: sentinel_core::ThreatSeverity,
     ) -> Result<()> {
         let report = serde_json::to_string(report)?;
         let connection = self
@@ -183,8 +184,8 @@ impl AlertStore {
             .lock()
             .map_err(|_| anyhow!("alert database lock poisoned"))?;
         connection.execute(
-            "UPDATE alerts SET payload = json_set(payload, '$.memory_scan', json(?1)) WHERE id = ?2",
-            params![report, alert_id],
+            "UPDATE alerts SET payload = json_set(payload, '$.memory_scan', json(?1), '$.severity', json(?2)) WHERE id = ?3",
+            params![report, serde_json::to_string(&severity)?, alert_id],
         )?;
         Ok(())
     }

@@ -81,6 +81,18 @@ async fn get_mitre_coverage() -> Result<Value, String> {
 }
 
 #[tauri::command]
+async fn get_custom_rules_status() -> Result<Value, String> {
+    let response = ipc_client::send(IpcRequest::GetCustomRulesStatus).await?;
+    serde_json::to_value(response).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn reload_custom_rules() -> Result<Value, String> {
+    let response = ipc_client::send(IpcRequest::ReloadCustomRules).await?;
+    serde_json::to_value(response).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 async fn get_posture_report() -> Result<Value, String> {
     let response = ipc_client::send(IpcRequest::GetPostureReport).await?;
     serde_json::to_value(response).map_err(|error| error.to_string())
@@ -206,6 +218,8 @@ pub fn run() -> tauri::Result<()> {
             inspect_artifact,
             get_network_status,
             get_posture_report,
+            get_custom_rules_status,
+            reload_custom_rules,
             get_mitre_coverage,
             enrich_ioc,
             export_forensic_bundle,

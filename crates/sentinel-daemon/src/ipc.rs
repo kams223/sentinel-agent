@@ -277,6 +277,12 @@ async fn dispatch(request: IpcRequest, state: &State) -> Result<IpcResponse> {
                 task::spawn_blocking(move || store.get_mitre_coverage(signals)).await??;
             Ok(IpcResponse::MitreCoverage(coverage))
         }
+        IpcRequest::GetCustomRulesStatus => Ok(IpcResponse::CustomRulesStatus(
+            crate::custom_rules::status().await,
+        )),
+        IpcRequest::ReloadCustomRules => Ok(IpcResponse::CustomRulesStatus(
+            crate::custom_rules::reload(true).await?,
+        )),
         IpcRequest::GetPostureReport => Ok(IpcResponse::PostureReport(
             state
                 .posture
@@ -505,15 +511,29 @@ async fn inspect_target(target: String, is_file: bool, state: &State) -> Result<
         inspect_url(&target)
     };
 
-    if report.verdict == InspectionVerdict::Dangerous {
+    if report.verdict == InspectionVerdict::Dangerous || !report.custom_rules.is_empty() {
+        let severity = report
+            .custom_rules
+            .iter()
+            .map(|rule| rule.severity)
+            .max()
+            .unwrap_or(ThreatSeverity::High);
         let store = Arc::clone(&state.store);
         let mut evidence = report.clone();
         evidence.target = "[REDACTED]".into();
         let alert = Alert {
             id: uuid::Uuid::new_v4().to_string(),
             timestamp: SystemTime::now(),
-            severity: ThreatSeverity::High,
-            title: "High-risk artifact inspected".into(),
+            severity: if report.verdict == InspectionVerdict::Dangerous {
+                severity.max(ThreatSeverity::High)
+            } else {
+                severity
+            },
+            title: if report.custom_rules.is_empty() {
+                "High-risk artifact inspected".into()
+            } else {
+                "Custom rule matched inspected artifact".into()
+            },
             event: SecurityEvent::ArtifactInspected { report: evidence },
             action_taken: Some("static_inspection_only".into()),
             memory_scan: None,

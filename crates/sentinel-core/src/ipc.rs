@@ -21,6 +21,8 @@ pub enum IpcRequest {
     ScanProcessMemory { pid: u32 },
     GetNetworkStatus,
     GetPostureReport,
+    GetCustomRulesStatus,
+    ReloadCustomRules,
     GetMitreCoverage,
     ExportForensicBundle,
     BlockIp { ip: String },
@@ -88,6 +90,7 @@ pub enum IpcResponse {
     EnrichmentResult(EnrichmentReport),
     NetworkStatus(NetworkStatus),
     PostureReport(SystemPostureReport),
+    CustomRulesStatus(crate::CustomRulesStatus),
     MitreCoverage(crate::mitre::MitreCoverageSummary),
     ForensicBundleExported {
         path: String,

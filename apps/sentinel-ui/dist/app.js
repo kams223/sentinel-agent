@@ -24,6 +24,40 @@ const postureChecks = document.querySelector("#posture-checks");
 const exportButton = document.querySelector("#export-report");
 const exportToast = document.querySelector("#export-toast");
 let postureReport;
+const customRuleStatus = document.querySelector("#custom-rule-status");
+const reloadRulesButton = document.querySelector("#reload-custom-rules");
+let reloadingRules = false;
+let customRuleRevision = 0;
+
+function renderRuleStatus(report) {
+  if (report?.type !== "custom_rules_status") {
+    customRuleStatus.textContent = "Custom rules unavailable";
+    reloadRulesButton.disabled = true;
+    return;
+  }
+  const count = report.active_rules;
+  const skipped = report.skipped_rules ? " · " + report.skipped_rules + " skipped" : "";
+  customRuleStatus.textContent = count + (count === 1 ? " active custom rule" : " active custom rules") + skipped;
+  reloadRulesButton.disabled = reloadingRules;
+}
+
+reloadRulesButton.addEventListener("click", async () => {
+  reloadingRules = true;
+  const revision = ++customRuleRevision;
+  reloadRulesButton.disabled = true;
+  customRuleStatus.textContent = "Reloading custom rules…";
+  try {
+    const report = await invoke("reload_custom_rules");
+    reloadingRules = false;
+    customRuleRevision = revision + 1;
+    renderRuleStatus(report);
+  } catch (error) {
+    reloadingRules = false;
+    customRuleRevision = revision + 1;
+    customRuleStatus.textContent = message(error);
+    reloadRulesButton.disabled = false;
+  }
+});
 let lastPosture;
 let exporting = false;
 let toastTimer;
@@ -124,11 +158,14 @@ function processFor(event) {
 }
 
 function pidFor(event) {
+  if (event?.CustomRuleMatched) return event.CustomRuleMatched.pid;
   return processFor(event)?.pid ?? event?.RansomwareBehaviorDetected?.pid ??
     event?.PersistenceModified?.pid;
 }
 
 function contextFor(event, process) {
+  const custom = event?.CustomRuleMatched;
+  if (custom) return [custom.process_name, custom.rule?.author, custom.rule?.description].filter(Boolean).join(" · ");
   const download = event?.MaliciousDownloadDetected?.report;
   if (download) return download.target.split(/[\\/]/).pop();
   const startup = event?.PersistenceModified;
@@ -423,16 +460,21 @@ async function refresh() {
   const revision = modeRevision;
   try {
     const networkPoll = networkRevision;
-    const [status, feed, network, posture] = await Promise.allSettled([
+    const ruleRevision = customRuleRevision;
+    const [status, feed, network, posture, customRules] = await Promise.allSettled([
       invoke("get_daemon_status"),
       invoke("fetch_recent_alerts", { limit: 20 }),
       invoke("get_network_status"),
       invoke("get_posture_report"),
+      invoke("get_custom_rules_status"),
     ]);
     if (revision !== modeRevision) return;
     const statusLive = status.status === "fulfilled" &&
       (status.value?.mode === "active_defense" || status.value?.mode === "audit_only");
     mode = statusLive ? status.value.mode : "offline";
+    if (!reloadingRules && ruleRevision === customRuleRevision) {
+      renderRuleStatus(statusLive && customRules.status === "fulfilled" ? customRules.value : undefined);
+    }
     statusError = status.status === "rejected" ? message(status.reason) : "";
     stats = statusLive ? status.value.stats : undefined;
     telemetry = statusLive ? status.value.telemetry : undefined;

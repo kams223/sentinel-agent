@@ -1,5 +1,7 @@
 //! Shared domain types and interfaces for Sentinel.
 
+pub mod custom_rules;
+pub use custom_rules::{CustomRuleEngine, CustomRulesStatus, RuleMatch};
 pub mod events;
 pub mod ipc;
 pub mod memory;

@@ -36,6 +36,8 @@ pub struct MemoryScanReport {
     pub scanned_bytes: usize,
     pub rwx_regions: usize,
     pub findings: Vec<MemoryFinding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_rules: Vec<crate::RuleMatch>,
     pub risk_score: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailable_reason: Option<String>,
@@ -49,6 +51,7 @@ impl MemoryScanReport {
             scanned_bytes: 0,
             rwx_regions: 0,
             findings: Vec::new(),
+            custom_rules: Vec::new(),
             risk_score: 0,
             unavailable_reason: None,
         }
@@ -78,6 +81,20 @@ impl MemoryScanReport {
                     score = score.saturating_add(*weight);
                     // A fixed marker is sufficient evidence. Adjacent memory can contain secrets.
                     self.record_finding(base, size, rwx, label, marker);
+                }
+            }
+        }
+        if !bytes.is_empty() {
+            for rule in crate::custom_rules::active_custom_rules().scan_bytes(bytes) {
+                score = score.max(rule.risk_score());
+                if self.custom_rules.len() < crate::custom_rules::MAX_CUSTOM_RULES
+                    && !self
+                        .custom_rules
+                        .iter()
+                        .any(|previous| previous.name == rule.name)
+                {
+                    self.record_finding(base, size, rwx, &rule.summary(), "Analyst rule");
+                    self.custom_rules.push(rule);
                 }
             }
         }

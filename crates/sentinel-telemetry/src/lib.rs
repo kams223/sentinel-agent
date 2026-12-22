@@ -131,6 +131,16 @@ fn analyze_process(
     verbose_spawns: bool,
 ) -> Vec<SecurityEvent> {
     let mut events = analyzer.inspect_process(&process, parent_name);
+    events.extend(
+        sentinel_core::custom_rules::active_custom_rules()
+            .scan_process(&process)
+            .into_iter()
+            .map(|rule| SecurityEvent::CustomRuleMatched {
+                rule,
+                pid: process.pid,
+                process_name: process.name.clone(),
+            }),
+    );
     if verbose_spawns {
         events.push(SecurityEvent::ProcessSpawned { process });
     }

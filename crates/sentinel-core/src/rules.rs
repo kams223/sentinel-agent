@@ -424,6 +424,7 @@ pub fn evaluate_event(event: &SecurityEvent) -> Option<ThreatSeverity> {
                 ThreatSeverity::High
             },
         ),
+        SecurityEvent::CustomRuleMatched { rule, .. } => Some(rule.severity),
         SecurityEvent::ProcessSpawned { .. } | SecurityEvent::ArtifactInspected { .. } => None,
     }
 }

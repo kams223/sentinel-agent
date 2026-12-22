@@ -44,6 +44,8 @@ pub struct ArtifactReport {
     pub verdict: InspectionVerdict,
     pub findings: Vec<String>,
     pub ai_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_rules: Vec<crate::RuleMatch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reverse_engineering: Option<ReverseEngineeringReport>,
 }
@@ -58,6 +60,7 @@ impl ArtifactReport {
             verdict: InspectionVerdict::Safe,
             findings: Vec::new(),
             ai_summary: None,
+            custom_rules: Vec::new(),
             reverse_engineering: None,
         }
     }
@@ -184,6 +187,19 @@ pub fn inspect_file(path: &Path) -> Result<ArtifactReport> {
     let mut bytes = Vec::new();
     (&mut file).take(FILE_LIMIT).read_to_end(&mut bytes)?;
     let mut report = inspect_bytes(path, &bytes);
+    let custom_rules = crate::custom_rules::active_custom_rules().scan_bytes(&bytes);
+    for rule in &custom_rules {
+        report.findings.push(rule.summary());
+        if rule.risk_score() > report.risk_score {
+            report.risk_score = rule.risk_score();
+            report.verdict = if report.risk_score >= 70 {
+                InspectionVerdict::Dangerous
+            } else {
+                InspectionVerdict::Suspicious
+            };
+        }
+    }
+    report.custom_rules = custom_rules;
     if let Some(binary) = reverse_engineer_bytes(&bytes) {
         use BinaryCapability::*;
         for capability in &binary.detected_capabilities {

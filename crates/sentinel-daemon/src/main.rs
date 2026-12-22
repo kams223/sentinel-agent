@@ -147,6 +147,9 @@ async fn run_daemon(
     shutdown: impl std::future::Future<Output = Result<()>>,
 ) -> Result<()> {
     refresh_threat_intel().await;
+    if let Err(error) = sentinel_daemon::custom_rules::reload(true).await {
+        eprintln!("warning: could not load custom analyst rules: {error:#}");
+    }
     let audit_only = Arc::new(AtomicBool::new(args.audit_only || !args.active_defense));
     let analyzer = match BrainConfig::from_env() {
         Ok(config) if config.enabled => match ForensicAnalyzer::new(config) {
@@ -222,6 +225,7 @@ async fn run_daemon(
     tokio::select! {
         result = shutdown => result,
         _ = maintain_threat_intel() => Ok(()),
+        _ = sentinel_daemon::custom_rules::watch() => Ok(()),
         _ = posture.monitor_os() => Ok(()),
         result = ipc.run() => result.context("local IPC server failed"),
         result = monitor.start_stream(process_tx) => result.context("process telemetry monitor failed"),
@@ -329,11 +333,13 @@ async fn run_telemetry(
 ) -> Result<()> {
     let locker_slots = Arc::new(tokio::sync::Semaphore::new(1));
     while let Some(event) = rx.recv().await {
-        let Some(severity @ (ThreatSeverity::High | ThreatSeverity::Critical)) =
-            evaluate_event(&event)
-        else {
+        let Some(severity) = evaluate_event(&event) else {
             continue;
         };
+        let analyst_rule = matches!(&event, SecurityEvent::CustomRuleMatched { .. });
+        if !analyst_rule && severity < ThreatSeverity::High {
+            continue;
+        }
 
         let (title, pid) = match &event {
             SecurityEvent::MaliciousDownloadDetected { report } => {
@@ -343,6 +349,9 @@ async fn run_telemetry(
                     "Suspicious download detected"
                 };
                 (title.into(), None)
+            }
+            SecurityEvent::CustomRuleMatched { rule, .. } => {
+                (format!("Custom rule matched: {}", rule.name), None)
             }
             SecurityEvent::PersistenceModified { pid, .. } => {
                 ("Startup entry changed".into(), *pid)
@@ -375,14 +384,16 @@ async fn run_telemetry(
                 ("Prompt injection detected".into(), *pid)
             }
         };
-        let (action_taken, suspension) = match (audit_only.load(Ordering::SeqCst), pid) {
-            (true, _) => ("audit_only".into(), None),
-            (false, None) => ("pid_unavailable".into(), None),
-            (false, Some(pid)) => match processes.suspend(pid) {
-                Ok(target) => ("suspended".into(), Some((Arc::clone(&processes), target))),
-                Err(error) => (format!("suspend_failed: {error:#}"), None),
-            },
-        };
+        let (action_taken, suspension) =
+            match (analyst_rule, audit_only.load(Ordering::SeqCst), pid) {
+                (true, _, _) => ("custom_rule_alert_only".into(), None),
+                (false, true, _) => ("audit_only".into(), None),
+                (false, false, None) => ("pid_unavailable".into(), None),
+                (false, false, Some(pid)) => match processes.suspend(pid) {
+                    Ok(target) => ("suspended".into(), Some((Arc::clone(&processes), target))),
+                    Err(error) => (format!("suspend_failed: {error:#}"), None),
+                },
+            };
         let mut alert = Alert {
             id: Uuid::new_v4().to_string(),
             timestamp: SystemTime::now(),
@@ -446,7 +457,9 @@ async fn persist_alert(
         Ok(sanitized)
     })
     .await??;
-    let analyzer = analyzer.cloned();
+    let analyzer = analyzer
+        .filter(|_| sanitized.severity >= ThreatSeverity::High)
+        .cloned();
     if suspension.is_some() || analyzer.is_some() {
         tokio::spawn(async move {
             if let Some((processes, target)) = suspension {
@@ -454,10 +467,18 @@ async fn persist_alert(
                     Ok(report) => {
                         let alert_id = sanitized.id.clone();
                         let alert_store = Arc::clone(&store);
+                        let severity = report
+                            .custom_rules
+                            .iter()
+                            .map(|rule| rule.severity)
+                            .max()
+                            .unwrap_or(sanitized.severity)
+                            .max(sanitized.severity);
+                        sanitized.severity = severity;
                         sanitized.memory_scan = Some(report.clone());
                         sanitized = sanitize_alert(&sanitized);
                         match task::spawn_blocking(move || {
-                            alert_store.save_memory_scan(&alert_id, &report)
+                            alert_store.save_memory_scan(&alert_id, &report, severity)
                         })
                         .await
                         {

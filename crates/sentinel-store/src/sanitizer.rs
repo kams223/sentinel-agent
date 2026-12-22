@@ -58,9 +58,16 @@ fn sanitize_with_home(alert: &Alert, home: Option<&Regex>) -> Alert {
         process.exe_path = process.exe_path.as_deref().map(clean_path);
     };
 
+    let clean_rule = |rule: &mut sentinel_core::RuleMatch| {
+        rule.author = clean(&rule.author);
+        rule.description = clean(&rule.description);
+    };
     let mut sanitized = alert.clone();
     if let Some(report) = &mut sanitized.memory_scan {
         report.unavailable_reason = report.unavailable_reason.as_deref().map(clean);
+        for rule in &mut report.custom_rules {
+            clean_rule(rule);
+        }
         for finding in &mut report.findings {
             finding.region_base = "[REDACTED]".into();
             finding.indicator = clean(&finding.indicator);
@@ -72,8 +79,17 @@ fn sanitize_with_home(alert: &Alert, home: Option<&Regex>) -> Alert {
     sanitized.title = clean(&sanitized.title);
     sanitized.action_taken = sanitized.action_taken.as_deref().map(clean);
     match &mut sanitized.event {
+        SecurityEvent::CustomRuleMatched {
+            rule, process_name, ..
+        } => {
+            clean_rule(rule);
+            *process_name = clean(process_name);
+        }
         SecurityEvent::ArtifactInspected { report }
         | SecurityEvent::MaliciousDownloadDetected { report } => {
+            for rule in &mut report.custom_rules {
+                clean_rule(rule);
+            }
             report.target = REDACTED.into();
             report.sha256 = None;
             report.ai_summary = None;

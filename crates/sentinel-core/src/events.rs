@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ArtifactReport;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ThreatSeverity {
     Info,
     Low,
@@ -26,6 +26,11 @@ pub struct ProcessContext {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum SecurityEvent {
+    CustomRuleMatched {
+        rule: crate::RuleMatch,
+        pid: u32,
+        process_name: String,
+    },
     ArtifactInspected {
         report: ArtifactReport,
     },

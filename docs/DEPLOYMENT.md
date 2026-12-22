@@ -199,3 +199,26 @@ VirusTotal. AbuseIPDB confidence and OTX pulse counts appear separately.
 [VirusTotal API](https://docs.virustotal.com/reference/api-search)
 [AbuseIPDB API](https://docs.abuseipdb.com/api/v2)
 [AlienVault OTX API](https://otx.alienvault.com/api)
+
+## Custom analyst rules
+
+Sentinel loads UTF-8 `.json`, `.yar`, and `.yara` files from `~/.sentinel/rules/` under the daemon account. An empty directory gets `example_ransom_note.yar` on startup. File changes take effect on the next two-second check. Use **Reload Rules** in **Security Score** to reload immediately and view the active and skipped counts.
+
+YARA-style rules support quoted literals, hex bytes with optional `??` wildcards, and `any of them` or `all of them`. The supported metadata includes `author`, `description`, `severity`, `target`, and `process_name`.
+
+A JSON file can contain one rule or an array of rules. This example matches a command line only for `worker.exe`.
+
+```json
+{
+  "name": "worker_audit_marker",
+  "author": "Endpoint SOC",
+  "description": "Flag a worker launched with the audit marker",
+  "severity": "low",
+  "target": "process",
+  "process_name": "worker.exe",
+  "strings": ["--audit-marker"],
+  "condition": "any"
+}
+```
+
+Targets are `any`, `bytes`, and `process`. Severities are `info`, `low`, `high`, and `critical`. Add byte patterns as an optional `hex` array of strings such as `"4D 5A ?? 00"`. Process-rule hits create alerts without suspending the process. File and memory rules use the existing inspection budgets.
