@@ -215,6 +215,9 @@ function eligibleAlerts() {
   return eligible;
 }
 
+const memoryInspections = new Map();
+const expandedMemory = new Set();
+
 function alertCard({ alert, triage_report }, eligible) {
   const { id } = alert;
   const process = processFor(alert.event);
@@ -262,6 +265,16 @@ function alertCard({ alert, triage_report }, eligible) {
     }
   }
 
+  const memory = memoryInspections.get(id);
+  if (memory?.report || alert.memory_scan) {
+    card.append(memoryDetails(id, memory?.report || alert.memory_scan));
+  }
+  if (memory?.error) {
+    const error = node("p", "action-note", memory.error);
+    error.setAttribute("role", "status");
+    card.append(error);
+  }
+
   const result = resolved.get(id);
   const error = actionErrors.get(id);
   const actionable = eligible.get(pid) === id && !result;
@@ -278,6 +291,49 @@ function alertCard({ alert, triage_report }, eligible) {
   return card;
 }
 
+function memoryDetails(id, report) {
+  const details = node("details", "memory-report");
+  details.open = expandedMemory.has(id);
+  details.addEventListener("toggle", () => {
+    if (details.open) expandedMemory.add(id);
+    else expandedMemory.delete(id);
+  });
+  details.append(node("summary", "", "Memory inspection · PID " + report.pid));
+  if (report.unavailable_reason) details.append(node("p", "", report.unavailable_reason));
+  if (report.scanned_regions > 0) {
+    details.append(node("p", "", report.scanned_regions + " regions reviewed · " +
+      report.rwx_regions + " RWX · risk " + report.risk_score + "/100"));
+  }
+  if (report.scanned_bytes > 0) details.append(node("p", "", report.scanned_bytes.toLocaleString() + " bytes sampled"));
+  if (report.findings?.length) {
+    const findings = node("ul", "artifact-findings");
+    for (const finding of report.findings) {
+      findings.append(node("li", "", finding.indicator + " · " + finding.region_base +
+        " · " + finding.region_size + " bytes" + (finding.excerpt ? " · " + finding.excerpt : "")));
+    }
+    details.append(findings);
+  } else if (!report.unavailable_reason) {
+    details.append(node("p", "", "No indicators in the sampled memory."));
+  }
+  return details;
+}
+
+async function inspectMemory(id, pid) {
+  memoryInspections.set(id, { pending: true });
+  renderFeed(id, "memory");
+  try {
+    const report = await invoke("scan_process_memory", { pid });
+    if (report?.type !== "memory_scan_result" || report.pid !== pid) {
+      throw new Error("Sentinel returned an unexpected memory inspection reply.");
+    }
+    memoryInspections.set(id, { report });
+    expandedMemory.add(id);
+  } catch (error) {
+    memoryInspections.set(id, { error: message(error) });
+  }
+  renderFeed(id, "memory");
+}
+
 function actionButton(label, key, danger, disabled, handler) {
   const button = node("button", danger ? "danger" : "", label);
   button.type = "button";
@@ -289,7 +345,8 @@ function actionButton(label, key, danger, disabled, handler) {
 
 function renderActions(area, id, pid) {
   const actions = node("div", "actions");
-  const pending = busy.has(pid);
+  const inspecting = Boolean(memoryInspections.get(id)?.pending);
+  const pending = busy.has(pid) || inspecting;
   if (confirming === id) {
     area.append(node("p", "action-note", "Terminate PID " + pid + "? The process will exit immediately."));
     actions.append(
@@ -302,6 +359,7 @@ function renderActions(area, id, pid) {
   } else {
     area.append(node("p", "action-note", "PID " + pid + " suspended"));
     actions.append(
+      actionButton(inspecting ? "Inspecting…" : "Inspect Memory", "memory", false, pending, () => inspectMemory(id, pid)),
       actionButton("Resume Process", "resume", false, pending, () => runAction(id, pid, false)),
       actionButton("Terminate Threat", "terminate", true, pending, () => {
         confirming = id;
@@ -316,7 +374,7 @@ function renderActions(area, id, pid) {
 function renderFeed(focusId, focusKey) {
   const eligible = eligibleAlerts();
   if (confirming && !Array.from(eligible.values()).includes(confirming)) confirming = undefined;
-  const signature = JSON.stringify([recent, Array.from(eligible), confirming, Array.from(busy), Array.from(resolved), Array.from(actionErrors), networkStatus?.blocked_ips, Boolean(networkStatus), networkBusy, mode]);
+  const signature = JSON.stringify([recent, Array.from(eligible), confirming, Array.from(busy), Array.from(resolved), Array.from(actionErrors), Array.from(memoryInspections), networkStatus?.blocked_ips, Boolean(networkStatus), networkBusy, mode]);
   if (signature !== lastFeed) {
     const focused = document.activeElement;
     focusId ??= focused?.closest("[data-alert-id]")?.dataset.alertId;
@@ -391,6 +449,8 @@ async function refresh() {
       for (const id of expanded) if (!ids.has(id)) expanded.delete(id);
       for (const id of resolved.keys()) if (!ids.has(id)) resolved.delete(id);
       for (const id of actionErrors.keys()) if (!ids.has(id)) actionErrors.delete(id);
+      for (const id of memoryInspections.keys()) if (!ids.has(id)) memoryInspections.delete(id);
+      for (const id of expandedMemory) if (!ids.has(id)) expandedMemory.delete(id);
     }
     feedError = !statusLive
       ? recent.length ? "Daemon offline. Showing the last received alerts." : ""

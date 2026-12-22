@@ -194,6 +194,7 @@ mod tests {
                 pid: Some(123),
             },
             action_taken: Some("API_KEY=privatevalue".into()),
+            memory_scan: None,
         };
         for id in 0..55 {
             alert.id = format!("hunt-{id:02}");

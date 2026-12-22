@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -30,13 +30,20 @@ pub const DEFAULT_ENDPOINT: &str = "/tmp/sentinel-agent.sock";
 pub struct ManagedProcesses {
     controller: Box<dyn ProcessController>,
     state: Mutex<ProcessState>,
+    scan_slots: Arc<tokio::sync::Semaphore>,
 }
 
 #[derive(Default)]
 struct ProcessState {
-    suspended: HashSet<u32>,
+    suspended: HashMap<u32, Arc<ManagedSuspension>>,
     resumed: u64,
     terminated: u64,
+}
+
+pub struct ManagedSuspension {
+    pid: u32,
+    identity: Option<u64>,
+    active: Mutex<bool>,
 }
 
 impl ManagedProcesses {
@@ -44,6 +51,7 @@ impl ManagedProcesses {
         Self {
             controller,
             state: Mutex::new(ProcessState::default()),
+            scan_slots: Arc::new(tokio::sync::Semaphore::new(2)),
         }
     }
 
@@ -51,7 +59,7 @@ impl ManagedProcesses {
         self.controller.find_file_locker_pid(path)
     }
 
-    pub fn suspend(&self, pid: u32) -> Result<()> {
+    pub fn suspend(&self, pid: u32) -> Result<Arc<ManagedSuspension>> {
         ensure!(
             pid != 0 && pid != std::process::id(),
             "invalid suspension target"
@@ -60,22 +68,60 @@ impl ManagedProcesses {
             .state
             .lock()
             .map_err(|_| anyhow!("process state unavailable"))?;
-        if !state.suspended.contains(&pid) {
-            self.controller.suspend_process(pid)?;
-            state.suspended.insert(pid);
+        use std::collections::hash_map::Entry;
+        match state.suspended.entry(pid) {
+            Entry::Occupied(entry) => Ok(Arc::clone(entry.get())),
+            Entry::Vacant(entry) => {
+                let identity = self.controller.memory_process_identity(pid).ok().flatten();
+                self.controller.suspend_process(pid)?;
+                Ok(Arc::clone(entry.insert(Arc::new(ManagedSuspension {
+                    pid,
+                    identity,
+                    active: Mutex::new(true),
+                }))))
+            }
         }
-        Ok(())
+    }
+
+    fn suspension(&self, pid: u32) -> Result<Arc<ManagedSuspension>> {
+        self.state
+            .lock()
+            .map_err(|_| anyhow!("process state unavailable"))?
+            .suspended
+            .get(&pid)
+            .cloned()
+            .with_context(|| format!("PID {pid} is not suspended by Sentinel"))
+    }
+
+    pub async fn scan_memory(
+        self: Arc<Self>,
+        target: Arc<ManagedSuspension>,
+    ) -> Result<sentinel_core::MemoryScanReport> {
+        let permit = Arc::clone(&self.scan_slots).acquire_owned().await?;
+        task::spawn_blocking(move || {
+            let _permit = permit;
+            let active = target
+                .active
+                .lock()
+                .map_err(|_| anyhow!("process state unavailable"))?;
+            let pid = target.pid;
+            ensure!(*active, "PID {pid} is no longer suspended by Sentinel");
+            self.controller.scan_suspended_memory(pid, target.identity)
+        })
+        .await?
     }
 
     fn release(&self, pid: u32, kill: bool) -> Result<()> {
+        let target = self.suspension(pid)?;
+        let mut active = target
+            .active
+            .lock()
+            .map_err(|_| anyhow!("process state unavailable"))?;
+        ensure!(*active, "PID {pid} is no longer suspended by Sentinel");
         let mut state = self
             .state
             .lock()
             .map_err(|_| anyhow!("process state unavailable"))?;
-        ensure!(
-            state.suspended.contains(&pid),
-            "PID {pid} is not suspended by Sentinel"
-        );
         if kill {
             self.controller.kill_process(pid)?;
             state.terminated += 1;
@@ -84,6 +130,7 @@ impl ManagedProcesses {
             state.resumed += 1;
         }
         state.suspended.remove(&pid);
+        *active = false;
         Ok(())
     }
 
@@ -92,7 +139,7 @@ impl ManagedProcesses {
             .state
             .lock()
             .map_err(|_| anyhow!("process state unavailable"))?;
-        let mut suspended_pids: Vec<_> = state.suspended.iter().copied().collect();
+        let mut suspended_pids: Vec<_> = state.suspended.keys().copied().collect();
         suspended_pids.sort_unstable();
         Ok(DaemonStats {
             total_alerts,
@@ -116,6 +163,7 @@ struct State {
     enricher: Option<ThreatEnricher>,
     inspections: tokio::sync::Semaphore,
     hunts: tokio::sync::Semaphore,
+    memory_scans: tokio::sync::Semaphore,
     network: Arc<dyn NetworkController>,
     network_gate: tokio::sync::Mutex<()>,
     network_status: tokio::sync::Mutex<NetworkStatus>,
@@ -156,6 +204,7 @@ impl IpcServer {
                 enricher,
                 inspections: tokio::sync::Semaphore::new(2),
                 hunts: tokio::sync::Semaphore::new(1),
+                memory_scans: tokio::sync::Semaphore::new(1),
                 network,
                 posture,
                 telemetry,
@@ -342,6 +391,16 @@ async fn dispatch(request: IpcRequest, state: &State) -> Result<IpcResponse> {
         IpcRequest::InspectTarget { target, is_file } => {
             inspect_target(target, is_file, state).await
         }
+        IpcRequest::ScanProcessMemory { pid } => {
+            let _permit = state
+                .memory_scans
+                .try_acquire()
+                .context("A memory inspection is already running")?;
+            let processes = Arc::clone(&state.processes);
+            let target = processes.suspension(pid)?;
+            let report = processes.scan_memory(target).await?;
+            Ok(IpcResponse::MemoryScanResult(report))
+        }
         IpcRequest::ResumePid { pid } | IpcRequest::KillPid { pid } => {
             let kill = matches!(request, IpcRequest::KillPid { .. });
             let processes = Arc::clone(&state.processes);
@@ -457,6 +516,7 @@ async fn inspect_target(target: String, is_file: bool, state: &State) -> Result<
             title: "High-risk artifact inspected".into(),
             event: SecurityEvent::ArtifactInspected { report: evidence },
             action_taken: Some("static_inspection_only".into()),
+            memory_scan: None,
         };
         task::spawn_blocking(move || store.insert_alert(&alert)).await??;
     }

@@ -11,7 +11,7 @@ mod service;
 use sentinel_brain::{BrainConfig, ForensicAnalyzer};
 use sentinel_canary::CanaryManager;
 use sentinel_core::{evaluate_event, Alert, SecurityEvent, TelemetryProvider, ThreatSeverity};
-use sentinel_daemon::ipc::{IpcServer, ManagedProcesses, DEFAULT_ENDPOINT};
+use sentinel_daemon::ipc::{IpcServer, ManagedProcesses, ManagedSuspension, DEFAULT_ENDPOINT};
 use sentinel_daemon::posture::PostureMonitor;
 use sentinel_store::{sanitize_alert, AlertStore};
 use sentinel_telemetry::{
@@ -375,12 +375,12 @@ async fn run_telemetry(
                 ("Prompt injection detected".into(), *pid)
             }
         };
-        let action_taken = match (audit_only.load(Ordering::SeqCst), pid) {
-            (true, _) => "audit_only".into(),
-            (false, None) => "pid_unavailable".into(),
+        let (action_taken, suspension) = match (audit_only.load(Ordering::SeqCst), pid) {
+            (true, _) => ("audit_only".into(), None),
+            (false, None) => ("pid_unavailable".into(), None),
             (false, Some(pid)) => match processes.suspend(pid) {
-                Ok(()) => "suspended".into(),
-                Err(error) => format!("suspend_failed: {error:#}"),
+                Ok(target) => ("suspended".into(), Some((Arc::clone(&processes), target))),
+                Err(error) => (format!("suspend_failed: {error:#}"), None),
             },
         };
         let mut alert = Alert {
@@ -390,6 +390,7 @@ async fn run_telemetry(
             title,
             event,
             action_taken: Some(action_taken),
+            memory_scan: None,
         };
         if let SecurityEvent::CanaryTriggered {
             process: None,
@@ -414,14 +415,14 @@ async fn run_telemetry(
                             *locker_pid = pid;
                         }
                     }
-                    if let Err(error) = persist_alert(alert, store, analyzer.as_ref()).await {
+                    if let Err(error) = persist_alert(alert, store, analyzer.as_ref(), None).await {
                         eprintln!("warning: could not record canary alert: {error:#}");
                     }
                 });
                 continue;
             }
         }
-        persist_alert(alert, Arc::clone(&store), analyzer.as_ref()).await?;
+        persist_alert(alert, Arc::clone(&store), analyzer.as_ref(), suspension).await?;
     }
     Ok(())
 }
@@ -430,9 +431,10 @@ async fn persist_alert(
     alert: Alert,
     store: Arc<AlertStore>,
     analyzer: Option<&Arc<ForensicAnalyzer>>,
+    suspension: Option<(Arc<ManagedProcesses>, Arc<ManagedSuspension>)>,
 ) -> Result<()> {
     let alert_store = Arc::clone(&store);
-    let sanitized = task::spawn_blocking(move || -> Result<Alert> {
+    let mut sanitized = task::spawn_blocking(move || -> Result<Alert> {
         let sanitized = sanitize_alert(&alert);
         // Never persist clipboard excerpts, even in the local alert database.
         if matches!(&alert.event, SecurityEvent::PromptInjectionDetected { .. }) {
@@ -444,14 +446,40 @@ async fn persist_alert(
         Ok(sanitized)
     })
     .await??;
-    if let Some(analyzer) = analyzer {
-        let analyzer = Arc::clone(analyzer);
+    let analyzer = analyzer.cloned();
+    if suspension.is_some() || analyzer.is_some() {
         tokio::spawn(async move {
-            if let Err(error) = triage_alert(&analyzer, store, &sanitized).await {
-                eprintln!(
-                    "warning: AI triage failed for alert {}: {error:#}",
-                    sanitized.id
-                );
+            if let Some((processes, target)) = suspension {
+                match processes.scan_memory(target).await {
+                    Ok(report) => {
+                        let alert_id = sanitized.id.clone();
+                        let alert_store = Arc::clone(&store);
+                        sanitized.memory_scan = Some(report.clone());
+                        sanitized = sanitize_alert(&sanitized);
+                        match task::spawn_blocking(move || {
+                            alert_store.save_memory_scan(&alert_id, &report)
+                        })
+                        .await
+                        {
+                            Ok(Ok(())) => {}
+                            Ok(Err(error)) => {
+                                eprintln!("warning: could not store memory inspection: {error:#}")
+                            }
+                            Err(error) => {
+                                eprintln!("warning: memory persistence worker failed: {error}")
+                            }
+                        }
+                    }
+                    Err(error) => eprintln!("warning: memory inspection unavailable: {error:#}"),
+                }
+            }
+            if let Some(analyzer) = analyzer {
+                if let Err(error) = triage_alert(&analyzer, store, &sanitized).await {
+                    eprintln!(
+                        "warning: AI triage failed for alert {}: {error:#}",
+                        sanitized.id
+                    );
+                }
             }
         });
     }

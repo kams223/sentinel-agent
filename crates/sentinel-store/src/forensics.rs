@@ -183,6 +183,7 @@ mod tests {
                 pid: None,
             },
             action_taken: Some("pid_unavailable".into()),
+            memory_scan: None,
         };
         store.insert_alert(&alert)?;
         store.save_triage_report(

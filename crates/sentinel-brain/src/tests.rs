@@ -19,6 +19,7 @@ fn alert() -> Alert {
             path: "~/canary/.canary_env".into(),
         },
         action_taken: Some("audit_only".into()),
+        memory_scan: None,
     }
 }
 

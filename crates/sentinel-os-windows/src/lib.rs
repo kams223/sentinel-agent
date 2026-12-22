@@ -27,7 +27,31 @@ mod file_locker;
 
 pub use file_locker::mark_hidden;
 
+mod memory;
+
 impl ProcessController for WindowsProcessController {
+    fn memory_process_identity(&self, pid: u32) -> Result<Option<u64>> {
+        memory::identity(pid).map(Some)
+    }
+
+    fn scan_process_memory(&self, pid: u32) -> Result<sentinel_core::MemoryScanReport> {
+        memory::scan(pid, memory::identity(pid)?)
+    }
+
+    fn scan_suspended_memory(
+        &self,
+        pid: u32,
+        identity: Option<u64>,
+    ) -> Result<sentinel_core::MemoryScanReport> {
+        match identity {
+            Some(identity) => memory::scan(pid, identity),
+            None => Ok(sentinel_core::MemoryScanReport::unavailable(
+                pid,
+                "Process identity could not be verified",
+            )),
+        }
+    }
+
     fn find_file_locker_pid(&self, path: &std::path::Path) -> Option<u32> {
         file_locker::find(path)
     }
@@ -71,8 +95,12 @@ struct ProcessHandle(HANDLE);
 
 impl ProcessHandle {
     fn open(pid: u32) -> Result<Self> {
+        Self::open_with_access(pid, PROCESS_SUSPEND_RESUME | PROCESS_TERMINATE)
+    }
+
+    fn open_with_access(pid: u32, access: u32) -> Result<Self> {
         // SAFETY: OpenProcess accepts a PID and returns an owned handle or null.
-        let handle = unsafe { OpenProcess(PROCESS_SUSPEND_RESUME | PROCESS_TERMINATE, 0, pid) };
+        let handle = unsafe { OpenProcess(access, 0, pid) };
         if handle.is_null() {
             return Err(io::Error::last_os_error())
                 .with_context(|| format!("OpenProcess failed for PID {pid}"));
@@ -121,6 +149,10 @@ mod tests {
         let pid = child.0.id();
 
         controller.suspend_process(pid)?;
+        let identity = controller.memory_process_identity(pid)?;
+        let scan = controller.scan_suspended_memory(pid, identity)?;
+        assert_eq!(scan.pid, pid);
+        assert!(scan.scanned_regions > 0);
         controller.resume_process(pid)?;
         controller.kill_process(pid)?;
 

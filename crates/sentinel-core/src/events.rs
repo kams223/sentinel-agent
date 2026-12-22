@@ -84,4 +84,6 @@ pub struct Alert {
     pub title: String,
     pub event: SecurityEvent,
     pub action_taken: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_scan: Option<crate::MemoryScanReport>,
 }

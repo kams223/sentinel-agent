@@ -59,6 +59,15 @@ fn sanitize_with_home(alert: &Alert, home: Option<&Regex>) -> Alert {
     };
 
     let mut sanitized = alert.clone();
+    if let Some(report) = &mut sanitized.memory_scan {
+        report.unavailable_reason = report.unavailable_reason.as_deref().map(clean);
+        for finding in &mut report.findings {
+            finding.region_base = "[REDACTED]".into();
+            finding.indicator = clean(&finding.indicator);
+            // Remote triage needs the indicator category, not excerpts or addresses.
+            finding.excerpt = "[REDACTED]".into();
+        }
+    }
     sanitized.id = clean(&sanitized.id);
     sanitized.title = clean(&sanitized.title);
     sanitized.action_taken = sanitized.action_taken.as_deref().map(clean);
@@ -190,6 +199,7 @@ mod tests {
                 pid: None,
             },
             action_taken: None,
+            memory_scan: None,
         };
         assert!(matches!(
             sanitize_alert(&alert).event,
@@ -226,6 +236,7 @@ mod tests {
                 }),
             },
             action_taken: Some("DB_PASSWORD=\"embedded secret\"".into()),
+            memory_scan: None,
         };
 
         let sanitized = sanitize_alert(&alert);

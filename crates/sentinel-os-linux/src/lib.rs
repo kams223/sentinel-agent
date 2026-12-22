@@ -11,7 +11,31 @@ pub struct UnixProcessController;
 
 mod file_locker;
 
+mod memory;
+
 impl ProcessController for UnixProcessController {
+    fn memory_process_identity(&self, pid: u32) -> Result<Option<u64>> {
+        memory::identity(pid).map(Some)
+    }
+
+    fn scan_process_memory(&self, pid: u32) -> Result<sentinel_core::MemoryScanReport> {
+        memory::scan(pid, memory::identity(pid)?)
+    }
+
+    fn scan_suspended_memory(
+        &self,
+        pid: u32,
+        identity: Option<u64>,
+    ) -> Result<sentinel_core::MemoryScanReport> {
+        match identity {
+            Some(identity) => memory::scan(pid, identity),
+            None => Ok(sentinel_core::MemoryScanReport::unavailable(
+                pid,
+                "Process identity could not be verified",
+            )),
+        }
+    }
+
     fn find_file_locker_pid(&self, path: &std::path::Path) -> Option<u32> {
         file_locker::find(path)
     }

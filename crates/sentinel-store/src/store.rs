@@ -172,6 +172,23 @@ impl AlertStore {
         Ok(())
     }
 
+    pub fn save_memory_scan(
+        &self,
+        alert_id: &str,
+        report: &sentinel_core::MemoryScanReport,
+    ) -> Result<()> {
+        let report = serde_json::to_string(report)?;
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| anyhow!("alert database lock poisoned"))?;
+        connection.execute(
+            "UPDATE alerts SET payload = json_set(payload, '$.memory_scan', json(?1)) WHERE id = ?2",
+            params![report, alert_id],
+        )?;
+        Ok(())
+    }
+
     pub fn count_alerts(&self) -> Result<u64> {
         let connection = self
             .connection
@@ -248,6 +265,7 @@ mod tests {
                 path: "canary_sandbox/.canary_env".into(),
             },
             action_taken: Some("audit_only".into()),
+            memory_scan: None,
         };
         let mut newer = older.clone();
         newer.id = "newer".into();

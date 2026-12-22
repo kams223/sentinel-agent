@@ -12,6 +12,13 @@ pub struct UnixProcessController;
 mod file_locker;
 
 impl ProcessController for UnixProcessController {
+    fn scan_process_memory(&self, pid: u32) -> Result<sentinel_core::MemoryScanReport> {
+        Ok(sentinel_core::MemoryScanReport::unavailable(
+            pid,
+            "Memory inspection is unavailable on macOS",
+        ))
+    }
+
     fn find_file_locker_pid(&self, path: &std::path::Path) -> Option<u32> {
         file_locker::find(path)
     }

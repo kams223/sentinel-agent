@@ -61,6 +61,7 @@ async fn local_client_queries_alerts_and_controls_only_managed_pids() -> Result<
                 path: ".canary_env".into(),
             },
             action_taken: None,
+            memory_scan: None,
         })?;
         store.save_triage_report(
             "alert-1",
@@ -173,6 +174,13 @@ async fn local_client_queries_alerts_and_controls_only_managed_pids() -> Result<
     let audit = exchange(&mut client, json!({"cmd":"set_mode","audit_only":true})).await?;
     assert_eq!(audit["mode"], "audit_only");
     assert!(audit_only.load(Ordering::SeqCst));
+    let scan = exchange(&mut client, json!({"cmd":"scan_process_memory","pid":pid})).await?;
+    assert_eq!(scan["type"], "memory_scan_result");
+    assert_eq!(scan["pid"], pid);
+    let unmanaged_scan =
+        exchange(&mut client, json!({"cmd":"scan_process_memory","pid":0})).await?;
+    assert_eq!(unmanaged_scan["type"], "error");
+
     let resumed = exchange(&mut client, json!({"cmd":"resume_pid","pid":pid})).await?;
     assert_eq!(resumed, json!({"type":"process_resumed","pid":pid}));
     let killed = exchange(&mut client, json!({"cmd":"kill_pid","pid":kill_pid})).await?;

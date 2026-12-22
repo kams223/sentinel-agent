@@ -368,3 +368,7 @@ button:disabled { cursor: wait; opacity: .6; }
 .hunt-audit { margin-top: 5px; font-size: 11px; }
 .hunt-audit summary { cursor: pointer; color: #a1e8c6; }
 .hunt-audit pre { margin: 5px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.memory-report { margin-top: 8px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.memory-report summary { cursor: pointer; color: #a1e8c6; }
+.memory-report p { margin: 5px 0; }

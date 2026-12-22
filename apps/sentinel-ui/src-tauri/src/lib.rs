@@ -53,6 +53,12 @@ async fn fetch_recent_alerts(limit: usize) -> Result<Value, String> {
 }
 
 #[tauri::command]
+async fn scan_process_memory(pid: u32) -> Result<Value, String> {
+    let response = ipc_client::send(IpcRequest::ScanProcessMemory { pid }).await?;
+    serde_json::to_value(response).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 async fn resume_suspended_process(pid: u32) -> Result<Value, String> {
     ipc_client::send(IpcRequest::ResumePid { pid })
         .await
@@ -206,6 +212,7 @@ pub fn run() -> tauri::Result<()> {
             block_remote_ip,
             set_host_quarantine,
             resume_suspended_process,
+            scan_process_memory,
             kill_suspended_process
         ])
         .run(tauri::generate_context!())

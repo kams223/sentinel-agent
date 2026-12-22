@@ -21,7 +21,7 @@ pub async fn send(request: IpcRequest) -> Result<IpcResponse, String> {
         Duration::from_secs(90)
     } else if matches!(&request, IpcRequest::AskSentinel { .. }) {
         CHAT_TIMEOUT
-    } else if matches!(&request, IpcRequest::InspectTarget { .. }) {
+    } else if matches!(&request, IpcRequest::InspectTarget { .. } | IpcRequest::ScanProcessMemory { .. }) {
         Duration::from_secs(20)
     } else {
         REQUEST_TIMEOUT

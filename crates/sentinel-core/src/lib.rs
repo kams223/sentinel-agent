@@ -2,7 +2,9 @@
 
 pub mod events;
 pub mod ipc;
+pub mod memory;
 pub mod mitre;
+pub use memory::{MemoryFinding, MemoryScanReport};
 pub mod rules;
 pub mod traits;
 pub mod triage;
