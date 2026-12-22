@@ -299,3 +299,6 @@ fn parse_report(content: &str) -> Result<TriageReport> {
 
 #[cfg(test)]
 mod tests;
+
+pub mod enrichment;
+pub use enrichment::{EnrichmentConfig, EnrichmentReport, IocType, ThreatEnricher};

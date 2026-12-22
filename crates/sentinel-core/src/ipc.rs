@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Alert, ArtifactReport, KernelTelemetryStatus, QuarantineState, SystemPostureReport,
-    TriageReport,
+    Alert, ArtifactReport, EnrichmentReport, IocType, KernelTelemetryStatus, QuarantineState,
+    SystemPostureReport, TriageReport,
 };
 
 pub const MAX_CHAT_QUESTION_BYTES: usize = 1000;
@@ -11,6 +11,7 @@ pub const MAX_CHAT_QUESTION_BYTES: usize = 1000;
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum IpcRequest {
     Ping,
+    EnrichIoc { ioc: String, ioc_type: IocType },
     SetMode { audit_only: bool },
     GetRecentAlerts { limit: usize },
     AskSentinel { question: String },
@@ -77,6 +78,7 @@ pub enum IpcResponse {
         answer: String,
     },
     ArtifactReportResult(ArtifactReport),
+    EnrichmentResult(EnrichmentReport),
     NetworkStatus(NetworkStatus),
     PostureReport(SystemPostureReport),
     ForensicBundleExported {

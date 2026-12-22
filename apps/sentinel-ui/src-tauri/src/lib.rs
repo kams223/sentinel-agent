@@ -60,6 +60,15 @@ async fn resume_suspended_process(pid: u32) -> Result<Value, String> {
 }
 
 #[tauri::command]
+async fn enrich_ioc(ioc: String, ioc_type: String) -> Result<Value, String> {
+    let ioc_type = ioc_type
+        .parse::<sentinel_core::IocType>()
+        .map_err(|error| error.to_string())?;
+    let response = ipc_client::send(IpcRequest::EnrichIoc { ioc, ioc_type }).await?;
+    serde_json::to_value(response).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 async fn get_posture_report() -> Result<Value, String> {
     let response = ipc_client::send(IpcRequest::GetPostureReport).await?;
     serde_json::to_value(response).map_err(|error| error.to_string())
@@ -185,6 +194,7 @@ pub fn run() -> tauri::Result<()> {
             inspect_artifact,
             get_network_status,
             get_posture_report,
+            enrich_ioc,
             export_forensic_bundle,
             block_remote_ip,
             set_host_quarantine,

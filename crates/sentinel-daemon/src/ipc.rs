@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{anyhow, ensure, Context, Result};
 use futures_util::{SinkExt, StreamExt};
-use sentinel_brain::ForensicAnalyzer;
+use sentinel_brain::{EnrichmentConfig, ForensicAnalyzer, ThreatEnricher};
 use sentinel_core::ipc::{
     DaemonMode, DaemonStats, IpcRequest, IpcResponse, NetworkStatus, MAX_CHAT_QUESTION_BYTES,
 };
@@ -113,6 +113,7 @@ struct State {
     processes: Arc<ManagedProcesses>,
     audit_only: Arc<AtomicBool>,
     analyzer: Option<Arc<ForensicAnalyzer>>,
+    enricher: Option<ThreatEnricher>,
     inspections: tokio::sync::Semaphore,
     network: Arc<dyn NetworkController>,
     network_gate: tokio::sync::Mutex<()>,
@@ -134,6 +135,13 @@ impl IpcServer {
         telemetry: tokio::sync::watch::Receiver<KernelTelemetryStatus>,
     ) -> Result<Self> {
         let listener = platform::Listener::bind(endpoint).await?;
+        let enricher = match ThreatEnricher::new(EnrichmentConfig::from_env()) {
+            Ok(client) => Some(client),
+            Err(error) => {
+                eprintln!("warning: threat intelligence enrichment unavailable: {error:#}");
+                None
+            }
+        };
         let probe = Arc::clone(&network);
         let quarantine =
             task::spawn_blocking(move || probe.host_quarantine_state().unwrap_or_default()).await?;
@@ -144,6 +152,7 @@ impl IpcServer {
                 processes,
                 audit_only,
                 analyzer,
+                enricher,
                 inspections: tokio::sync::Semaphore::new(2),
                 network,
                 posture,
@@ -201,6 +210,15 @@ async fn serve_client(
 
 async fn dispatch(request: IpcRequest, state: &State) -> Result<IpcResponse> {
     match request {
+        IpcRequest::EnrichIoc { ioc, ioc_type } => {
+            let report = state
+                .enricher
+                .as_ref()
+                .context("Threat intelligence enrichment unavailable")?
+                .enrich_cached(&state.store, state.analyzer.as_deref(), &ioc, ioc_type)
+                .await?;
+            Ok(IpcResponse::EnrichmentResult(report))
+        }
         IpcRequest::GetPostureReport => Ok(IpcResponse::PostureReport(
             state
                 .posture

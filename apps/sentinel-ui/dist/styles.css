@@ -347,3 +347,8 @@ button:disabled { cursor: wait; opacity: .6; }
 .telemetry-badge { display: inline-block; margin-top: 6px; padding: 2px 6px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 10px; }
 .telemetry-badge[hidden] { display: none; }
 .telemetry-badge[data-kernel="true"] { color: #a1e8c6; border-color: #33564e; }
+
+.enrichment-panel { margin: 7px 0; padding-top: 5px; border-top: 1px solid var(--line); }
+.enrichment-button { padding: 4px 8px; border: 1px solid #47716b; border-radius: 6px; background: #173334; color: #bde5dc; font-size: 10px; }
+.enrichment-result { overflow-wrap: anywhere; margin-top: 4px; font-size: 11px; }
+.enrichment-result p { margin: 3px 0; }

@@ -247,6 +247,7 @@ function alertCard({ alert, triage_report }, eligible) {
     if (egress.reason) card.append(node("p", "alert-context", egress.reason));
     const remote = remoteAddress(egress.destination);
     if (remote) {
+      if (isIpv4(remote)) card.append(enrichmentPanel(remote, "ipv4"));
       const area = node("div", "actions");
       const blocked = networkStatus?.blocked_ips?.includes(remote);
       area.append(actionButton(blocked ? "IP Blocked" : "Block IP", "block-ip", false,
@@ -670,6 +671,84 @@ function binaryBreakdown(binary) {
   return details;
 }
 
+const enrichmentViews = new Map();
+
+function isIpv4(value) {
+  return /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(value);
+}
+
+function enrichmentPanel(ioc, kind) {
+  const key = kind + ":" + ioc;
+  const panel = node("section", "enrichment-panel");
+  const button = node("button", "enrichment-button", "Enrich IOC");
+  button.type = "button";
+  button.title = "Check this indicator with configured threat intelligence sources";
+  const result = node("div", "enrichment-result");
+  result.setAttribute("role", "status");
+  panel.append(button, result);
+
+  function update() {
+    const state = enrichmentViews.get(key);
+    button.disabled = Boolean(state?.pending);
+    button.textContent = state?.pending ? "Enriching…" : "Enrich IOC";
+    result.replaceChildren();
+    if (state?.error) result.append(node("p", "", state.error));
+    const report = state?.report;
+    if (!report) return;
+    result.append(node("strong", "", report.reputation_label));
+    if (report.total_engines > 0) {
+      result.append(node("p", "", report.malicious_votes + "/" + report.total_engines + " engines malicious · VirusTotal"));
+    }
+    if (report.sources_queried?.length) result.append(node("p", "artifact-score", report.sources_queried.join(" · ")));
+    if (report.tags?.length) {
+      const tags = node("ul", "binary-capabilities");
+      for (const tag of report.tags) tags.append(node("li", "", tag));
+      result.append(tags);
+    }
+    if (report.ai_assessment) result.append(detailLine("AI assessment", report.ai_assessment));
+  }
+
+  button.addEventListener("click", () => {
+    if (enrichmentViews.get(key)?.pending) return;
+    const state = {};
+    state.pending = (async () => {
+      try {
+        const report = await invoke("enrich_ioc", { ioc, iocType: kind });
+        if (report?.type !== "enrichment_result") throw new Error("Unexpected enrichment response.");
+        state.report = report;
+      } catch (error) {
+        state.error = message(error);
+      } finally {
+        state.pending = undefined;
+        update();
+      }
+    })();
+    enrichmentViews.set(key, state);
+    update();
+  });
+  update();
+  void enrichmentViews.get(key)?.pending?.then(update);
+  return panel;
+}
+
+function artifactIndicator(report) {
+  if (/^[a-f0-9]{64}$/i.test(report.sha256 ?? "") &&
+      !report.findings?.some(finding => finding.includes("SHA-256 covers that prefix"))) {
+    return [report.sha256, "sha256"];
+  }
+  if (report.artifact_type === "url") {
+    try {
+      const url = new URL(report.target);
+      if (!["http:", "https:"].includes(url.protocol)) return null;
+      if (isIpv4(url.hostname)) return [url.hostname, "ipv4"];
+      if (url.hostname.includes(".") && !url.hostname.includes(":")) return [url.hostname, "domain"];
+    } catch {
+      // Stored reports can contain a redacted target.
+    }
+  }
+  return null;
+}
+
 function inspectionCard(report, showTarget = true) {
   const card = node("article", "artifact-inspection");
   const heading = node("div", "artifact-heading");
@@ -688,6 +767,8 @@ function inspectionCard(report, showTarget = true) {
     card.append(node("p", "", "No static indicators found. This check cannot establish that an artifact is safe."));
   }
   if (report.reverse_engineering) card.append(binaryBreakdown(report.reverse_engineering));
+  const indicator = artifactIndicator(report);
+  if (indicator) card.append(enrichmentPanel(...indicator));
   if (report.ai_summary) card.append(detailLine("AI advice", report.ai_summary));
   else if (showTarget) card.append(node("p", "artifact-score", "AI advice unavailable."));
   return card;

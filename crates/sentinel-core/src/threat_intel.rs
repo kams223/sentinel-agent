@@ -177,7 +177,7 @@ pub fn local_threat_intel_loaded() -> bool {
     })
 }
 
-pub(crate) fn local_intel<T>(query: impl FnOnce(&ThreatIntelMatcher) -> T) -> T {
+pub fn local_intel<T>(query: impl FnOnce(&ThreatIntelMatcher) -> T) -> T {
     query(
         &LOCAL_INTEL
             .read()

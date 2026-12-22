@@ -1,11 +1,13 @@
 use std::path::Path;
 use std::sync::Mutex;
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Context, Result};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use sentinel_core::ipc::AlertWithTriage;
-use sentinel_core::{Alert, TriageReport};
+use sentinel_core::{Alert, EnrichmentReport, IocType, TriageReport};
+
+const ENRICHMENT_TTL_SECONDS: i64 = 24 * 60 * 60;
 
 /// Synchronous SQLite access. Async callers should use a blocking task.
 pub struct AlertStore {
@@ -30,11 +32,53 @@ impl AlertStore {
             CREATE TABLE IF NOT EXISTS triage_reports (
                 alert_id TEXT PRIMARY KEY NOT NULL REFERENCES alerts(id) ON DELETE CASCADE,
                 payload TEXT NOT NULL
-            );",
+            );
+            CREATE TABLE IF NOT EXISTS ioc_enrichments (
+                ioc_type TEXT NOT NULL,
+                ioc TEXT NOT NULL,
+                expires_at INTEGER NOT NULL,
+                payload TEXT NOT NULL,
+                PRIMARY KEY (ioc_type, ioc)
+            );
+            CREATE INDEX IF NOT EXISTS ioc_enrichments_expiry ON ioc_enrichments (expires_at);",
         )?;
         Ok(Self {
             connection: Mutex::new(connection),
         })
+    }
+
+    pub fn get_ioc_enrichment(&self, ioc: &str, kind: IocType) -> Result<Option<EnrichmentReport>> {
+        let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| anyhow!("alert database lock poisoned"))?;
+        let payload: Option<String> = connection.query_row(
+            "SELECT payload FROM ioc_enrichments WHERE ioc_type = ?1 AND ioc = ?2 AND expires_at > ?3",
+            params![kind.as_str(), ioc, now], |row| row.get(0),
+        ).optional()?;
+        Ok(payload.as_deref().map(serde_json::from_str).transpose()?)
+    }
+
+    pub fn cache_ioc_enrichment(&self, report: &EnrichmentReport) -> Result<()> {
+        let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
+        let expires = now
+            .checked_add(ENRICHMENT_TTL_SECONDS)
+            .context("cache expiration overflow")?;
+        let payload = serde_json::to_string(report)?;
+        let mut connection = self
+            .connection
+            .lock()
+            .map_err(|_| anyhow!("alert database lock poisoned"))?;
+        let transaction = connection.transaction()?;
+        transaction.execute("DELETE FROM ioc_enrichments WHERE expires_at <= ?1", [now])?;
+        transaction.execute(
+            "INSERT INTO ioc_enrichments (ioc_type, ioc, expires_at, payload) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (ioc_type, ioc) DO UPDATE SET expires_at = excluded.expires_at, payload = excluded.payload",
+            params![report.ioc_type.as_str(), report.ioc, expires, payload],
+        )?;
+        transaction.commit()?;
+        Ok(())
     }
 
     pub fn insert_alert(&self, alert: &Alert) -> Result<()> {
@@ -131,6 +175,34 @@ mod tests {
     use sentinel_core::{SecurityEvent, ThreatSeverity};
 
     use super::*;
+
+    #[test]
+    fn expired_enrichment_is_not_returned() -> Result<()> {
+        let store = AlertStore::open(":memory:")?;
+        let report = EnrichmentReport {
+            ioc: "8.8.8.8".into(),
+            ioc_type: IocType::Ipv4,
+            malicious_votes: 0,
+            total_engines: 1,
+            reputation_label: "Fixture".into(),
+            sources_queried: vec!["VirusTotal".into()],
+            tags: vec![],
+            ai_assessment: None,
+        };
+        store.cache_ioc_enrichment(&report)?;
+        assert!(store
+            .get_ioc_enrichment(&report.ioc, report.ioc_type)?
+            .is_some());
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute("UPDATE ioc_enrichments SET expires_at = 0", [])?;
+        assert!(store
+            .get_ioc_enrichment(&report.ioc, report.ioc_type)?
+            .is_none());
+        Ok(())
+    }
 
     #[test]
     fn round_trips_alerts_across_reopen_in_timestamp_order() -> Result<()> {

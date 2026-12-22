@@ -181,3 +181,21 @@ polling. A native subscription requires an implementation in a signed build
 with Apple's Endpoint Security client entitlement.
 
 [Apple Endpoint Security entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.endpoint-security.client)
+
+## On-demand IOC enrichment
+
+Choose **Enrich IOC** for an IPv4 alert, a Sandbox file with a whole-file
+SHA-256, or a Sandbox domain. Sentinel checks the local indicator list
+on each uncached lookup. Configure `VT_API_KEY`, `ABUSEIPDB_KEY`, or
+`OTX_API_KEY` in the daemon environment to enable external lookups.
+With any key configured, Sentinel also tries the public OTX endpoint
+when its own key is missing. With all keys unset, lookups stay local.
+
+Online lookups send the selected indicator to the applicable providers.
+Private and reserved addresses and domains stay local. Successful
+online results are cached for 24 hours. The engine ratio comes from
+VirusTotal. AbuseIPDB confidence and OTX pulse counts appear separately.
+
+[VirusTotal API](https://docs.virustotal.com/reference/api-search)
+[AbuseIPDB API](https://docs.abuseipdb.com/api/v2)
+[AlienVault OTX API](https://otx.alienvault.com/api)

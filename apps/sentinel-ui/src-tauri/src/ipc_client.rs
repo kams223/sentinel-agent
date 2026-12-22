@@ -10,7 +10,9 @@ const CHAT_TIMEOUT: Duration = Duration::from_secs(330);
 const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 
 pub async fn send(request: IpcRequest) -> Result<IpcResponse, String> {
-    let reply_timeout = if matches!(
+    let reply_timeout = if matches!(&request, IpcRequest::EnrichIoc { .. }) {
+        Duration::from_secs(25)
+    } else if matches!(
         &request,
         IpcRequest::BlockIp { .. }
             | IpcRequest::SetQuarantine { .. }

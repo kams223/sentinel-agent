@@ -28,3 +28,6 @@ pub use posture::{evaluate_posture, PostureCheck, PostureSignals, SystemPostureR
 
 pub mod reverser;
 pub use reverser::{reverse_engineer_bytes, BinaryCapability, ReverseEngineeringReport};
+
+pub mod enrichment;
+pub use enrichment::{EnrichmentReport, IocType};
