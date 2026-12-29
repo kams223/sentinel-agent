@@ -8,6 +8,7 @@ anyhow.workspace = true
 notify = "8.2"
 sentinel-core = { path = "../sentinel-core" }
 sha2 = "0.10"
+uuid = { version = "1", features = ["v4"] }
 tokio = { workspace = true, features = ["fs", "io-util", "rt"] }
 
 [dev-dependencies]

@@ -7,9 +7,12 @@ and produce alerts without suspending a process.
 """
 
 import argparse
+from contextlib import closing
+import hashlib
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -64,16 +67,29 @@ def start_sleeper(children, executable, env=None):
     return child
 
 
-def touch_canary(directory):
-    canary = directory / ".canary_env"
-    if canary.is_symlink() or not canary.is_file():
-        raise RuntimeError(f"Start Sentinel with this canary directory first: {directory}")
-    if os.utime in os.supports_follow_symlinks:
-        os.utime(canary, None, follow_symlinks=False)
-    else:
-        os.utime(canary, None)
-    print(f"Updated canary metadata: {canary} (no process attribution).", flush=True)
-
+def touch_canary(db_path, directory):
+    with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        rows = db.execute(
+            "SELECT file_path, sha256_baseline FROM canary_manifest ORDER BY id"
+        ).fetchall()
+    root = directory.resolve() if directory is not None else None
+    for name, baseline in rows:
+        decoy = Path(name)
+        if root is not None and not decoy.parent.resolve().is_relative_to(root):
+            continue
+        if decoy.is_symlink() or not decoy.is_file():
+            continue
+        with decoy.open("rb") as file:
+            sample = file.read(4097)
+        if len(sample) > 4096 or hashlib.sha256(sample).hexdigest() != baseline:
+            continue
+        if os.utime in os.supports_follow_symlinks:
+            os.utime(decoy, None, follow_symlinks=False)
+        else:
+            os.utime(decoy, None)
+        print(f"Updated decoy metadata: {decoy} (no process attribution).", flush=True)
+        return
+    raise RuntimeError("No intact decoy found in this database and directory.")
 
 def set_test_clipboard():
     if os.name == "nt":
@@ -99,10 +115,10 @@ def set_test_clipboard():
     print("Placed the harmless fixture on the clipboard (no process attribution).", flush=True)
 
 
-def run_scenario(scenario, canary_dir, directory, children):
+def run_scenario(scenario, db_path, canary_dir, directory, children):
     if scenario == "canary":
         start_sleeper(children, sys.executable)
-        touch_canary(canary_dir)
+        touch_canary(db_path, canary_dir)
     elif scenario == "injection":
         start_sleeper(children, sys.executable)
         set_test_clipboard()
@@ -141,7 +157,8 @@ def stop_fixtures(children):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scenario", choices=(*SCENARIOS, "all"), default="canary")
-    parser.add_argument("--canary-dir", type=Path, default=Path("./canary_sandbox"))
+    parser.add_argument("--db-path", type=Path, default=Path("sentinel.db"))
+    parser.add_argument("--canary-dir", type=Path, help="Only touch decoys beneath this directory")
     args = parser.parse_args()
     scenarios = SCENARIOS if args.scenario == "all" else (args.scenario,)
 
@@ -151,7 +168,7 @@ def main():
             try:
                 for scenario in scenarios:
                     print(f"Running {scenario} fixture", flush=True)
-                    run_scenario(scenario, args.canary_dir, Path(temporary), children)
+                    run_scenario(scenario, args.db_path, args.canary_dir, Path(temporary), children)
                 print(f"Observe the companion now. Fixtures are cleaned up after {HOLD_SECONDS} seconds.", flush=True)
                 deadline = time.monotonic() + HOLD_SECONDS
                 while any(child.poll() is None for child in children) and time.monotonic() < deadline:
@@ -160,7 +177,7 @@ def main():
                 stop_fixtures(children)
     except KeyboardInterrupt:
         return 130
-    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+    except (OSError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as error:
         print(f"Sentinel simulator: {error}", file=sys.stderr)
         return 1
     if any(child.returncode not in (0, 1, -9, -15) for child in children):

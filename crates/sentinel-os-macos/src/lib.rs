@@ -56,3 +56,7 @@ mod posture;
 pub use posture::posture_os_checks;
 
 pub mod esf;
+
+#[path = "../../unix_ipc.rs"]
+mod unix_ipc;
+pub use unix_ipc::{check_private_runtime, local_socket_path, restrict_database_file};

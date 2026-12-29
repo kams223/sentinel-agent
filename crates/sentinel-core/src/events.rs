@@ -92,3 +92,12 @@ pub struct Alert {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_scan: Option<crate::MemoryScanReport>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CanaryManifestEntry {
+    pub id: String,
+    pub file_path: PathBuf,
+    pub lure_category: String,
+    pub sha256_baseline: String,
+    pub created_at: i64,
+}

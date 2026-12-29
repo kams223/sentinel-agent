@@ -24,8 +24,25 @@ use tokio_util::codec::{Framed, LinesCodec};
 
 #[cfg(windows)]
 pub const DEFAULT_ENDPOINT: &str = r"\\.\pipe\sentinel-agent";
-#[cfg(unix)]
-pub const DEFAULT_ENDPOINT: &str = "/tmp/sentinel-agent.sock";
+#[cfg(target_os = "linux")]
+use sentinel_os_linux as unix_adapter;
+#[cfg(target_os = "macos")]
+use sentinel_os_macos as unix_adapter;
+
+pub fn default_endpoint() -> std::io::Result<String> {
+    #[cfg(windows)]
+    return Ok(DEFAULT_ENDPOINT.into());
+    #[cfg(unix)]
+    unix_adapter::local_socket_path(dirs::home_dir(), true)?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "IPC socket path must be UTF-8",
+            )
+        })
+}
 
 pub struct ManagedProcesses {
     controller: Box<dyn ProcessController>,
@@ -567,7 +584,7 @@ fn mode_name(audit_only: bool) -> &'static str {
 #[cfg(windows)]
 mod platform {
     use std::io;
-    use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+    use tokio::net::windows::named_pipe::NamedPipeServer;
 
     pub(super) struct Listener {
         name: String,
@@ -590,11 +607,7 @@ mod platform {
     }
 
     fn create_pipe(name: &str, first: bool) -> io::Result<NamedPipeServer> {
-        let mut options = ServerOptions::new();
-        options
-            .first_pipe_instance(first)
-            .reject_remote_clients(true);
-        sentinel_os_windows::create_private_pipe(&options, name)
+        sentinel_os_windows::create_private_pipe(name, first)
     }
 }
 
@@ -607,6 +620,8 @@ mod platform {
 
     use tokio::net::{UnixListener, UnixStream};
 
+    use super::unix_adapter;
+
     pub(super) struct Listener {
         socket: UnixListener,
         path: PathBuf,
@@ -616,8 +631,13 @@ mod platform {
     impl Listener {
         pub(super) async fn bind(path: &str) -> io::Result<Self> {
             let path = PathBuf::from(path);
+            let parent = path.parent().ok_or_else(in_use)?;
+            unix_adapter::check_private_runtime(parent)?;
             match fs::symlink_metadata(&path) {
-                Ok(metadata) if metadata.file_type().is_socket() => {
+                Ok(metadata)
+                    if metadata.file_type().is_socket()
+                        && metadata.uid() == unix_adapter::effective_uid() =>
+                {
                     match UnixStream::connect(&path).await {
                         Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
                             if same_socket(&path, &metadata) {
@@ -647,7 +667,7 @@ mod platform {
             let (stream, _) = self.socket.accept().await?;
             let same_user = stream
                 .peer_cred()
-                .is_ok_and(|peer| peer.uid() == self.metadata.uid());
+                .is_ok_and(|peer| peer.uid() == unix_adapter::effective_uid());
             Ok(same_user.then_some(stream))
         }
     }

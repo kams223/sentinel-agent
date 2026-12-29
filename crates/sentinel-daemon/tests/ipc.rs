@@ -37,6 +37,11 @@ impl ProcessController for TestController {
 async fn local_client_queries_alerts_and_controls_only_managed_pids() -> Result<()> {
     let directory = tempfile::tempdir()?;
     #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))?;
+    }
+    #[cfg(unix)]
     let socket_path = directory.path().join("test.sock");
     #[cfg(unix)]
     let endpoint = socket_path
@@ -58,7 +63,7 @@ async fn local_client_queries_alerts_and_controls_only_managed_pids() -> Result<
             event: SecurityEvent::CanaryTriggered {
                 locker_pid: None,
                 process: None,
-                path: ".canary_env".into(),
+                path: ".env.production.1f4b".into(),
             },
             action_taken: None,
             memory_scan: None,
@@ -104,6 +109,18 @@ async fn local_client_queries_alerts_and_controls_only_managed_pids() -> Result<
         .1,
     )
     .await?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&socket_path)?.permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::metadata(directory.path())?.permissions().mode() & 0o777,
+            0o700
+        );
+    }
     let server = tokio::spawn(server.run());
     #[cfg(unix)]
     let stream = tokio::net::UnixStream::connect(endpoint).await?;

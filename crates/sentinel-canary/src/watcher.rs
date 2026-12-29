@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{ensure, Context, Result};
 use notify::event::{ModifyKind, RenameMode};
@@ -27,32 +27,31 @@ impl CanaryManager {
     /// Requires a Tokio runtime and a completed deployment. Access events
     /// depend on the native watcher backend's capabilities.
     pub fn watch(&self, tx: mpsc::Sender<SecurityEvent>) -> Result<CanaryWatcher> {
-        watch_roots(&[self], false, tx)
+        self.watch_with_velocity(&[], tx)
     }
 
-    /// Shares one write/rename window across all protected directories.
-    pub fn watch_user_dirs(
-        managers: &[Self],
+    pub fn watch_with_velocity(
+        &self,
+        velocity_roots: &[PathBuf],
         tx: mpsc::Sender<SecurityEvent>,
     ) -> Result<CanaryWatcher> {
-        watch_roots(&managers.iter().collect::<Vec<_>>(), true, tx)
+        watch_roots(self, velocity_roots, tx)
     }
 }
 
 fn watch_roots(
-    managers: &[&CanaryManager],
-    watch_velocity: bool,
+    manager: &CanaryManager,
+    velocity_roots: &[PathBuf],
     tx: mpsc::Sender<SecurityEvent>,
 ) -> Result<CanaryWatcher> {
-    ensure!(
-        !managers.is_empty() && managers.iter().all(|manager| manager.hashes().len() == 3),
-        "deploy all canaries before watching"
-    );
+    ensure!(!manager.hashes().is_empty(), "no decoys in the manifest");
     let runtime = Handle::try_current().context("canary watcher requires a Tokio runtime")?;
-    let paths: HashSet<_> = managers
+    let paths: HashSet<_> = manager.hashes().keys().cloned().collect();
+    let directories: HashSet<PathBuf> = paths
         .iter()
-        .flat_map(|manager| manager.hashes().keys().cloned())
+        .filter_map(|path| path.parent().map(Path::to_path_buf))
         .collect();
+    let velocity_paths = velocity_roots.to_vec();
     let (pending, mut events) = mpsc::unbounded_channel();
     let mut tracker = FileVelocityTracker::default();
     let mut watcher = RecommendedWatcher::new(
@@ -78,7 +77,7 @@ fn watch_roots(
                     }
                 }
             }
-            if !watch_velocity {
+            if velocity_paths.is_empty() {
                 return;
             }
             let changed: &[PathBuf] = match event.kind {
@@ -91,7 +90,7 @@ fn watch_roots(
                 _ => return,
             };
             for path in changed {
-                if path.is_file() {
+                if velocity_paths.iter().any(|root| path.starts_with(root)) && path.is_file() {
                     if let Some(alert) = tracker.observe(path) {
                         let _ = pending.send(alert);
                     }
@@ -100,18 +99,22 @@ fn watch_roots(
         },
         Config::default(),
     )?;
-    let mut roots = HashSet::new();
-    for manager in managers {
-        if roots.insert(manager.directory()) {
-            watcher.watch(
-                manager.directory(),
-                if watch_velocity {
-                    RecursiveMode::Recursive
-                } else {
-                    RecursiveMode::NonRecursive
-                },
-            )?;
+    for directory in directories
+        .iter()
+        .chain(velocity_roots)
+        .collect::<HashSet<_>>()
+    {
+        if !directory.is_dir() {
+            continue;
         }
+        watcher.watch(
+            directory,
+            if velocity_roots.contains(directory) {
+                RecursiveMode::Recursive
+            } else {
+                RecursiveMode::NonRecursive
+            },
+        )?;
     }
     let relay = runtime.spawn(async move {
         while let Some(event) = events.recv().await {

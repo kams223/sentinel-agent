@@ -222,3 +222,26 @@ A JSON file can contain one rule or an array of rules. This example matches a co
 ```
 
 Targets are `any`, `bytes`, and `process`. Severities are `info`, `low`, `high`, and `critical`. Add byte patterns as an optional `hex` array of strings such as `"4D 5A ?? 00"`. Process-rule hits create alerts without suspending the process. File and memory rules use the existing inspection budgets.
+
+## Private IPC and decoy lifecycle
+
+On Linux and macOS, run the companion under the same account as the interactive
+daemon. Both use `$XDG_RUNTIME_DIR/sentinel-agent.sock` when that runtime directory
+is owned by the account and has mode `0700`. Otherwise they use
+`~/.sentinel/run/sentinel-agent.sock`. The socket has mode `0600` and peer UIDs
+must match. The Linux system unit uses `/run/sentinel-agent/sentinel-agent.sock`
+for the root-owned endpoint. On Windows the local named pipe admits the daemon
+account, administrators, and LocalSystem, and rejects remote clients.
+
+Foreground startup deploys five decoys under the daemon account's existing
+Desktop, Documents, SSH, or AWS directories, falling back to Documents or home.
+Use `--canary-dir <path>` with a new `--db-path <path>` to keep a test installation
+inside a sandbox. The database's manifest is authoritative after the first run,
+including any entries whose files have disappeared. Back up the database to
+preserve these paths and baselines.
+
+Use `sentinel-daemon --db-path <path> list-decoys` to look up a missing decoy's
+ID. After reviewing the alert, run
+`sentinel-daemon --db-path <path> restore-decoy <id>` to recreate it.
+Restoration refuses to overwrite an existing file. For the local simulator,
+pass the daemon's database path as `python scripts/simulate_attack.py --db-path <path>`.

@@ -92,5 +92,10 @@ async fn connect() -> io::Result<tokio::net::windows::named_pipe::NamedPipeClien
 
 #[cfg(unix)]
 async fn connect() -> io::Result<tokio::net::UnixStream> {
-    tokio::net::UnixStream::connect("/tmp/sentinel-agent.sock").await
+    #[cfg(target_os = "linux")]
+    use sentinel_os_linux as platform;
+    #[cfg(target_os = "macos")]
+    use sentinel_os_macos as platform;
+    let path = platform::local_socket_path(dirs::home_dir(), false)?;
+    tokio::net::UnixStream::connect(path).await
 }

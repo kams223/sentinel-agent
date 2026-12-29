@@ -33,6 +33,13 @@ impl AlertStore {
                 alert_id TEXT PRIMARY KEY NOT NULL REFERENCES alerts(id) ON DELETE CASCADE,
                 payload TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS canary_manifest (
+                id TEXT PRIMARY KEY NOT NULL,
+                file_path TEXT UNIQUE NOT NULL,
+                lure_category TEXT NOT NULL,
+                sha256_baseline TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS ioc_enrichments (
                 ioc_type TEXT NOT NULL,
                 ioc TEXT NOT NULL,
@@ -45,6 +52,56 @@ impl AlertStore {
         Ok(Self {
             connection: Mutex::new(connection),
         })
+    }
+
+    pub fn canary_manifest(&self) -> Result<Vec<sentinel_core::CanaryManifestEntry>> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| anyhow!("alert database lock poisoned"))?;
+        let mut query = connection.prepare(
+            "SELECT id, file_path, lure_category, sha256_baseline, created_at FROM canary_manifest ORDER BY id",
+        )?;
+        let rows = query.query_map([], |row| {
+            Ok(sentinel_core::CanaryManifestEntry {
+                id: row.get(0)?,
+                file_path: std::path::PathBuf::from(row.get::<_, String>(1)?),
+                lure_category: row.get(2)?,
+                sha256_baseline: row.get(3)?,
+                created_at: row.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn seed_canary_manifest(
+        &self,
+        entries: &[sentinel_core::CanaryManifestEntry],
+    ) -> Result<bool> {
+        let mut connection = self
+            .connection
+            .lock()
+            .map_err(|_| anyhow!("alert database lock poisoned"))?;
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let populated: bool =
+            tx.query_row("SELECT EXISTS(SELECT 1 FROM canary_manifest)", [], |row| {
+                row.get(0)
+            })?;
+        if populated {
+            return Ok(false);
+        }
+        for entry in entries {
+            let path = entry
+                .file_path
+                .to_str()
+                .context("decoy path is not valid UTF-8")?;
+            tx.execute("INSERT INTO canary_manifest (id, file_path, lure_category, sha256_baseline, created_at)
+                VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![entry.id, path, entry.lure_category, entry.sha256_baseline, entry.created_at],
+            )?;
+        }
+        tx.commit()?;
+        Ok(true)
     }
 
     pub(crate) fn database_path(&self) -> Result<String> {
@@ -263,7 +320,7 @@ mod tests {
             event: SecurityEvent::CanaryTriggered {
                 locker_pid: None,
                 process: None,
-                path: "canary_sandbox/.canary_env".into(),
+                path: "canary_sandbox/.env.production.1f4b".into(),
             },
             action_taken: Some("audit_only".into()),
             memory_scan: None,

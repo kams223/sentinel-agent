@@ -11,7 +11,7 @@ mod service;
 use sentinel_brain::{BrainConfig, ForensicAnalyzer};
 use sentinel_canary::CanaryManager;
 use sentinel_core::{evaluate_event, Alert, SecurityEvent, TelemetryProvider, ThreatSeverity};
-use sentinel_daemon::ipc::{IpcServer, ManagedProcesses, ManagedSuspension, DEFAULT_ENDPOINT};
+use sentinel_daemon::ipc::{default_endpoint, IpcServer, ManagedProcesses, ManagedSuspension};
 use sentinel_daemon::posture::PostureMonitor;
 use sentinel_store::{sanitize_alert, AlertStore};
 use sentinel_telemetry::{
@@ -65,13 +65,14 @@ struct Args {
     #[arg(long)]
     active_defense: bool,
 
-    #[arg(long, default_value = "./canary_sandbox")]
-    canary_dir: PathBuf,
+    /// Place first-run decoys only in this sandbox instead of user directories.
+    #[arg(long)]
+    canary_dir: Option<PathBuf>,
 
     #[arg(long, default_value = "sentinel.db")]
     db_path: PathBuf,
 
-    /// Deploy canaries and watch writes in existing Desktop and Documents directories.
+    /// Watch write velocity in existing Desktop and Documents directories.
     #[arg(long)]
     protect_user_dirs: bool,
 
@@ -93,6 +94,10 @@ struct Args {
 
 #[derive(Subcommand)]
 enum ServiceCommand {
+    /// List recorded decoys as newline-delimited JSON.
+    ListDecoys,
+    /// Acknowledge a missing decoy and recreate it at the recorded path.
+    RestoreDecoy { id: String },
     /// Register and start the native background service.
     InstallService,
     /// Stop and unregister the native background service.
@@ -107,6 +112,22 @@ enum ServiceCommand {
 fn main() -> Result<()> {
     let args = Args::parse();
     match args.command {
+        Some(ServiceCommand::ListDecoys) => {
+            for entry in open_alert_store(&args.db_path)?.canary_manifest()? {
+                print_json_line(&entry)?;
+            }
+            Ok(())
+        }
+        Some(ServiceCommand::RestoreDecoy { id }) => runtime()?.block_on(async move {
+            let entries =
+                task::spawn_blocking(move || open_alert_store(&args.db_path)?.canary_manifest())
+                    .await??;
+            let entry = entries
+                .iter()
+                .find(|entry| entry.id == id)
+                .context("unknown decoy ID")?;
+            CanaryManager::create_missing(entry).await
+        }),
         Some(ServiceCommand::InstallService) => service::install(),
         Some(ServiceCommand::UninstallService) => service::uninstall(),
         Some(ServiceCommand::ServiceStatus) => service::status(),
@@ -165,12 +186,12 @@ async fn run_daemon(
             None
         }
     };
-    let store = Arc::new(task::spawn_blocking(move || AlertStore::open(args.db_path)).await??);
+    let store = Arc::new(task::spawn_blocking(move || open_alert_store(&args.db_path)).await??);
     let processes = Arc::new(ManagedProcesses::new(create_process_controller()));
     let posture = Arc::new(PostureMonitor::default());
     let (telemetry_status, telemetry) = tokio::sync::watch::channel(Default::default());
     let ipc = IpcServer::bind(
-        DEFAULT_ENDPOINT,
+        &default_endpoint()?,
         Arc::clone(&store),
         Arc::clone(&processes),
         Arc::clone(&audit_only),
@@ -181,24 +202,18 @@ async fn run_daemon(
     )
     .await
     .context("could not bind local IPC endpoint")?;
-    let mut canaries = CanaryManager::new(args.canary_dir);
-    canaries
-        .deploy()
-        .await
-        .context("could not deploy canaries")?;
+    let canaries = load_canaries(Arc::clone(&store), args.canary_dir).await?;
     let (tx, rx) = mpsc::channel(128);
-    let _watcher = canaries
-        .watch(tx.clone())
-        .context("could not start canary watcher")?;
-    posture.set_canary_paths(canaries.hashes().keys().cloned().collect());
-    let _user_watcher = if args.protect_user_dirs {
-        watch_user_dirs(&tx).await
+    let velocity_roots = if args.protect_user_dirs {
+        user_velocity_roots().await
     } else {
-        None
+        Vec::new()
     };
+    let _watcher = canaries.watch_with_velocity(&velocity_roots, tx.clone())?;
+    posture.set_canary_paths(canaries.hashes().keys().cloned().collect());
     posture
         .file_velocity
-        .store(_user_watcher.is_some(), Ordering::Relaxed);
+        .store(!velocity_roots.is_empty(), Ordering::Relaxed);
     let polling_monitor = ProcessTelemetryMonitor {
         poll_interval: Duration::from_millis(args.process_poll_ms),
         ..ProcessTelemetryMonitor::default()
@@ -264,64 +279,86 @@ async fn run_downloads_guard(
     std::future::pending::<()>().await;
 }
 
-async fn watch_user_dirs(
-    tx: &mpsc::Sender<SecurityEvent>,
-) -> Option<sentinel_canary::CanaryWatcher> {
-    let home = match dirs::home_dir() {
-        Some(path) => tokio::fs::canonicalize(path).await.ok(),
-        None => None,
-    };
-    let mut seen = std::collections::HashSet::new();
-    let mut managers = Vec::new();
+fn open_alert_store(path: &std::path::Path) -> Result<AlertStore> {
+    #[cfg(target_os = "linux")]
+    sentinel_os_linux::restrict_database_file(path)?;
+    #[cfg(target_os = "macos")]
+    sentinel_os_macos::restrict_database_file(path)?;
+    AlertStore::open(path)
+}
+
+async fn load_canaries(store: Arc<AlertStore>, sandbox: Option<PathBuf>) -> Result<CanaryManager> {
+    let database = Arc::clone(&store);
+    let mut entries = task::spawn_blocking(move || database.canary_manifest()).await??;
+    if entries.is_empty() {
+        let roots = if let Some(path) = sandbox {
+            tokio::fs::create_dir_all(&path).await?;
+            std::array::from_fn(|_| path.clone())
+        } else {
+            let home = dirs::home_dir().context("no home directory for decoy deployment")?;
+            let documents = existing_directory(dirs::document_dir(), &home).await;
+            let desktop = existing_directory(dirs::desktop_dir(), &documents).await;
+            let aws = existing_directory(Some(home.join(".aws")), &documents).await;
+            let ssh = existing_directory(Some(home.join(".ssh")), &documents).await;
+            [aws, ssh, documents.clone(), desktop, documents]
+        };
+        let now = SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs();
+        let planned = CanaryManager::plan(&roots, i64::try_from(now)?).await?;
+        let database = Arc::clone(&store);
+        let (seeded, planned) = task::spawn_blocking(move || {
+            let seeded = database.seed_canary_manifest(&planned)?;
+            anyhow::Ok((seeded, planned))
+        })
+        .await??;
+        if seeded {
+            for entry in &planned {
+                if let Err(error) = CanaryManager::create_missing(entry).await {
+                    eprintln!(
+                        "warning: decoy {} requires acknowledgment and restoration: {error:#}",
+                        entry.id
+                    );
+                }
+            }
+            entries = planned;
+        } else {
+            entries = task::spawn_blocking(move || store.canary_manifest()).await??;
+        }
+    }
+    Ok(CanaryManager::from_manifest(&entries))
+}
+
+async fn existing_directory(path: Option<PathBuf>, fallback: &std::path::Path) -> PathBuf {
+    if let Some(path) = path {
+        if tokio::fs::symlink_metadata(&path)
+            .await
+            .is_ok_and(|metadata| metadata.is_dir())
+        {
+            return path;
+        }
+    }
+    fallback.to_path_buf()
+}
+
+async fn user_velocity_roots() -> Vec<PathBuf> {
+    let home = dirs::home_dir().and_then(|home| home.canonicalize().ok());
+    let mut roots = Vec::new();
     for path in [dirs::desktop_dir(), dirs::document_dir()]
         .into_iter()
         .flatten()
     {
-        let Ok(path) = tokio::fs::canonicalize(path).await else {
-            continue;
-        };
-        if home.as_ref() == Some(&path) || path.parent().is_none() || !seen.insert(path.clone()) {
-            continue;
-        }
-        let mut manager = CanaryManager::new(&path);
-        if let Err(error) = manager.deploy().await {
-            eprintln!(
-                "warning: could not deploy user-directory canaries in {}: {error:#}",
-                path.display()
-            );
-            continue;
-        }
-        #[cfg(windows)]
-        {
-            let paths: Vec<_> = manager.hashes().keys().cloned().collect();
-            match task::spawn_blocking(move || -> Result<()> {
-                for path in paths {
-                    sentinel_os_windows::mark_hidden(&path)?;
-                }
-                Ok(())
-            })
-            .await
+        if let Ok(path) = tokio::fs::canonicalize(path).await {
+            if path.parent().is_some()
+                && home.as_ref() != Some(&path)
+                && path.is_dir()
+                && !roots.contains(&path)
             {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => {
-                    eprintln!("warning: could not hide user-directory canaries: {error:#}")
-                }
-                Err(error) => eprintln!("warning: canary attribute task failed: {error}"),
+                roots.push(path);
             }
         }
-        managers.push(manager);
     }
-    if managers.is_empty() {
-        eprintln!("warning: no existing Desktop or Documents directories available to protect");
-        return None;
-    }
-    match CanaryManager::watch_user_dirs(&managers, tx.clone()) {
-        Ok(watcher) => Some(watcher),
-        Err(error) => {
-            eprintln!("warning: could not start user-directory watcher: {error:#}");
-            None
-        }
-    }
+    roots
 }
 
 async fn run_telemetry(

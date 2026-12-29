@@ -235,7 +235,7 @@ mod tests {
             title: "AWS_SECRET_ACCESS_KEY='sensitive words'".into(),
             event: SecurityEvent::CanaryTriggered {
                 locker_pid: None,
-                path: home.join(".canary_env"),
+                path: home.join(".env.production.1f4b"),
                 process: Some(ProcessContext {
                     pid: 42,
                     ppid: None,

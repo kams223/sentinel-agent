@@ -5,12 +5,67 @@ use windows_sys::Win32::Foundation::LocalFree;
 use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
 use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 
-pub fn create_private_pipe(options: &ServerOptions, name: &str) -> io::Result<NamedPipeServer> {
-    // Owner Rights and Local System may connect to the pipe.
-    let sddl: Vec<u16> = "D:P(A;;GA;;;OW)(A;;GA;;;SY)"
-        .encode_utf16()
-        .chain([0])
-        .collect();
+use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+use crate::ProcessHandle;
+
+fn pipe_sddl() -> io::Result<String> {
+    let mut token = ptr::null_mut();
+    // SAFETY: The current process pseudo-handle is valid and token is writable.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let token = ProcessHandle(token);
+    let mut size = 0;
+    // SAFETY: An empty output buffer requests the required length.
+    unsafe { GetTokenInformation(token.0, TokenUser, ptr::null_mut(), 0, &mut size) };
+    if size == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut storage = vec![0_usize; (size as usize).div_ceil(mem::size_of::<usize>())];
+    // SAFETY: The aligned storage is writable and has at least size bytes.
+    if unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenUser,
+            storage.as_mut_ptr().cast(),
+            size,
+            &mut size,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: The API returned a TOKEN_USER whose SID points into storage.
+    let user = unsafe { &*storage.as_ptr().cast::<TOKEN_USER>() };
+    let mut sid = ptr::null_mut();
+    // SAFETY: User.Sid is live and the out-pointer is writable.
+    if unsafe { ConvertSidToStringSidW(user.User.Sid, &mut sid) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: The API allocated a NUL-terminated wide SID string.
+    let string = unsafe {
+        let length = (0..).take_while(|&index| *sid.add(index) != 0).count();
+        let string = String::from_utf16_lossy(std::slice::from_raw_parts(sid, length));
+        LocalFree(sid.cast());
+        string
+    };
+    Ok(format!("D:P(A;;GA;;;{string})(A;;GA;;;BA)(A;;GA;;;SY)"))
+}
+
+fn local_pipe_options(first: bool) -> ServerOptions {
+    let mut options = ServerOptions::new();
+    options
+        .first_pipe_instance(first)
+        .reject_remote_clients(true);
+    options
+}
+
+pub fn create_private_pipe(name: &str, first: bool) -> io::Result<NamedPipeServer> {
+    let options = local_pipe_options(first);
+    let sddl: Vec<u16> = pipe_sddl()?.encode_utf16().chain([0]).collect();
     let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
     // SAFETY: The UTF-16 input is NUL-terminated and the out-pointer is writable.
     if unsafe {
@@ -40,4 +95,23 @@ pub fn create_private_pipe(options: &ServerOptions, name: &str) -> io::Result<Na
     // SAFETY: The descriptor was allocated by the conversion API and is no longer needed.
     unsafe { LocalFree(descriptor) };
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pipe_descriptor_only_allows_current_user_admins_and_system() -> io::Result<()> {
+        let sddl = pipe_sddl()?;
+        assert!(sddl.starts_with("D:P(A;;GA;;;S-1-"));
+        assert!(sddl.ends_with(")(A;;GA;;;BA)(A;;GA;;;SY)"));
+        assert_eq!(sddl.matches("(A;").count(), 3);
+        for first in [true, false] {
+            assert!(
+                format!("{:?}", local_pipe_options(first)).contains("reject_remote_clients: true")
+            );
+        }
+        Ok(())
+    }
 }

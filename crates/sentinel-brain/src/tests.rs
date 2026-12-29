@@ -16,7 +16,7 @@ fn alert() -> Alert {
         event: SecurityEvent::CanaryTriggered {
             locker_pid: None,
             process: None,
-            path: "~/canary/.canary_env".into(),
+            path: "~/canary/.env.production.1f4b".into(),
         },
         action_taken: Some("audit_only".into()),
         memory_scan: None,

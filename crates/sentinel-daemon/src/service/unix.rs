@@ -72,9 +72,13 @@ impl Service {
         if self.uid == 0 || cfg!(target_os = "linux") {
             args.push("--disable-clipboard-guard".into());
         }
+        if self.uid == 0 {
+            args.extend([
+                "--canary-dir".into(),
+                path_text(&self.state.join("canary_sandbox"))?.into(),
+            ]);
+        }
         args.extend([
-            "--canary-dir".into(),
-            path_text(&self.state.join("canary_sandbox"))?.into(),
             "--db-path".into(),
             path_text(&self.state.join("sentinel.db"))?.into(),
         ]);
@@ -92,7 +96,7 @@ impl Service {
         let (target, hardening) = if self.uid == 0 {
             let state = unit_quote(path_text(&self.state)?);
             ("multi-user.target", format!(
-                "ProtectSystem=strict\nProtectKernelTunables=true\nProtectKernelModules=true\nProtectControlGroups=true\nRestrictSUIDSGID=true\nReadWritePaths={state} /tmp\n"
+                "ProtectSystem=strict\nProtectKernelTunables=true\nProtectKernelModules=true\nProtectControlGroups=true\nRestrictSUIDSGID=true\nReadWritePaths={state}\nRuntimeDirectory=sentinel-agent\nRuntimeDirectoryMode=0700\nEnvironment=XDG_RUNTIME_DIR=/run/sentinel-agent\n"
             ))
         } else {
             ("default.target", String::new())

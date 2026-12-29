@@ -11,7 +11,7 @@ pub mod rules;
 pub mod traits;
 pub mod triage;
 
-pub use events::{Alert, ProcessContext, SecurityEvent, ThreatSeverity};
+pub use events::{Alert, CanaryManifestEntry, ProcessContext, SecurityEvent, ThreatSeverity};
 pub use rules::{
     evaluate_egress, evaluate_event, scan_text_for_prompt_injection, BehaviorAnalyzer,
     FileVelocityTracker,

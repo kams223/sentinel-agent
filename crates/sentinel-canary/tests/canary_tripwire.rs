@@ -12,13 +12,15 @@ use tokio::time::timeout;
 #[tokio::test(flavor = "current_thread")]
 async fn canary_append_emits_critical_event() -> Result<()> {
     let sandbox = tempfile::tempdir()?;
-    let mut manager = CanaryManager::new(sandbox.path());
-    manager.deploy().await?;
-
-    let directory = fs::canonicalize(sandbox.path()).await?;
-    let path = directory.join(".canary_env");
-    let expected_hash: [u8; 32] = Sha256::digest(fs::read(&path).await?).into();
-    assert_eq!(manager.hashes().len(), 3);
+    let roots = std::array::from_fn(|_| sandbox.path().to_path_buf());
+    let entries = CanaryManager::plan(&roots, 1).await?;
+    for entry in &entries {
+        CanaryManager::create_missing(entry).await?;
+    }
+    let manager = CanaryManager::from_manifest(&entries);
+    let path = entries[0].file_path.clone();
+    let expected_hash = format!("{:x}", Sha256::digest(fs::read(&path).await?));
+    assert_eq!(manager.hashes().len(), 5);
     assert_eq!(manager.hashes().get(&path), Some(&expected_hash));
 
     let (tx, mut rx) = mpsc::channel(16);

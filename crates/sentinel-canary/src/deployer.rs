@@ -1,102 +1,121 @@
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::io::ErrorKind;
+use std::path::PathBuf;
 
 use anyhow::{ensure, Context, Result};
+use sentinel_core::CanaryManifestEntry;
 use sha2::{Digest, Sha256};
 use tokio::fs::{self, OpenOptions};
 use tokio::io::AsyncWriteExt;
+use uuid::Uuid;
 
-const DECOYS: [(&str, &str); 3] = [
-    (
-        ".canary_aws_credentials",
-        "[default]\naws_access_key_id = AKIAIOSFODNN7EXAMPLE\n\
-         aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n",
-    ),
-    (
-        ".canary_id_rsa",
-        "-----BEGIN RSA PRIVATE KEY-----\n\
-         MIIEowIBAAKCAQEAU2VudGluZWxDYW5hcnlJbnZhbGlkS2V5TWF0ZXJpYWw=\n\
-         -----END RSA PRIVATE KEY-----\n",
-    ),
-    (
-        ".canary_env",
-        "APP_ENV=production\n\
-         DATABASE_URL=postgresql://app:sentinel_decoy@db.example.invalid:5432/app\n\
-         API_TOKEN=sk_test_sentinel_canary_0000000000000000\n",
-    ),
-];
+const LURES: [&str; 5] = ["aws", "ssh", "environment", "kubernetes", "wallet"];
 
 pub struct CanaryManager {
-    directory: PathBuf,
-    hashes: HashMap<PathBuf, [u8; 32]>,
-}
-
-impl Default for CanaryManager {
-    fn default() -> Self {
-        Self::new("./canary_sandbox")
-    }
+    hashes: HashMap<PathBuf, String>,
 }
 
 impl CanaryManager {
-    pub fn new(directory: impl Into<PathBuf>) -> Self {
+    pub fn from_manifest(entries: &[CanaryManifestEntry]) -> Self {
         Self {
-            directory: directory.into(),
-            hashes: HashMap::new(),
+            hashes: entries
+                .iter()
+                .map(|entry| (entry.file_path.clone(), entry.sha256_baseline.clone()))
+                .collect(),
         }
     }
 
-    pub fn hashes(&self) -> &HashMap<PathBuf, [u8; 32]> {
+    pub fn hashes(&self) -> &HashMap<PathBuf, String> {
         &self.hashes
     }
 
-    /// Deploys decoys before monitoring begins and reuses intact decoys on restart.
-    pub async fn deploy(&mut self) -> Result<()> {
-        fs::create_dir_all(&self.directory).await?;
-        self.directory = fs::canonicalize(&self.directory).await?;
-
-        for (name, contents) in DECOYS {
-            let path = self.directory.join(name);
-            let file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-                .await;
-            match file {
-                Ok(mut file) => {
-                    let result = write_decoy(&mut file, contents.as_bytes()).await;
-                    drop(file);
-                    if let Err(error) = result {
-                        let _ = fs::remove_file(&path).await;
-                        return Err(error)
-                            .with_context(|| format!("could not write {}", path.display()));
+    pub async fn plan(
+        directories: &[PathBuf; 5],
+        created_at: i64,
+    ) -> Result<Vec<CanaryManifestEntry>> {
+        let mut entries = Vec::with_capacity(LURES.len());
+        for (lure, directory) in LURES.into_iter().zip(directories) {
+            let directory = fs::canonicalize(directory).await?;
+            let mut entry = None;
+            for _ in 0..32 {
+                let id = Uuid::new_v4().simple().to_string();
+                let suffix = &id[..4];
+                let (name, contents) = recipe(lure, suffix).context("unknown decoy category")?;
+                let path = directory.join(name);
+                match fs::symlink_metadata(&path).await {
+                    Err(error) if error.kind() == ErrorKind::NotFound => {
+                        entry = Some(CanaryManifestEntry {
+                            id,
+                            file_path: path,
+                            lure_category: lure.into(),
+                            sha256_baseline: format!("{:x}", Sha256::digest(contents)),
+                            created_at,
+                        });
+                        break;
                     }
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let metadata = fs::symlink_metadata(&path).await?;
-                    ensure!(
-                        metadata.is_file()
-                            && metadata.len() == contents.len() as u64
-                            && fs::read(&path).await? == contents.as_bytes(),
-                        "existing file differs from deployed canary: {}",
-                        path.display()
-                    );
-                }
-                Err(error) => {
-                    return Err(error)
-                        .with_context(|| format!("could not create canary {}", path.display()));
+                    Ok(_) => {}
+                    Err(error) => return Err(error.into()),
                 }
             }
-            self.hashes.insert(path, Sha256::digest(contents).into());
+            entries.push(entry.context("could not allocate a unique decoy filename")?);
         }
-        Ok(())
+        Ok(entries)
     }
 
-    pub(crate) fn directory(&self) -> &Path {
-        &self.directory
+    /// Creates a recorded decoy after first-run seeding or explicit acknowledgment.
+    pub async fn create_missing(entry: &CanaryManifestEntry) -> Result<()> {
+        let suffix = entry
+            .id
+            .get(..4)
+            .filter(|suffix| suffix.bytes().all(|b| b.is_ascii_hexdigit()))
+            .context("invalid decoy identifier")?;
+        let (filename, contents) =
+            recipe(&entry.lure_category, suffix).context("unknown decoy category")?;
+        ensure!(
+            entry.file_path.is_absolute()
+                && entry
+                    .file_path
+                    .file_name()
+                    .is_some_and(|name| name == filename.as_str()),
+            "invalid manifest path"
+        );
+        ensure!(
+            format!("{:x}", Sha256::digest(&contents)) == entry.sha256_baseline,
+            "decoy recipe differs from its recorded baseline"
+        );
+        let path = &entry.file_path;
+        let parent = path.parent().context("decoy path has no parent")?;
+        ensure!(
+            fs::canonicalize(parent).await? == parent,
+            "decoy parent path changed"
+        );
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut file = options
+            .open(path)
+            .await
+            .with_context(|| format!("could not create {}", path.display()))?;
+        file.write_all(contents.as_bytes()).await?;
+        file.sync_all().await?;
+        Ok(())
     }
 }
 
-async fn write_decoy(file: &mut fs::File, contents: &[u8]) -> std::io::Result<()> {
-    file.write_all(contents).await?;
-    file.flush().await
+fn recipe(lure: &str, suffix: &str) -> Option<(String, String)> {
+    let (name, contents) = match lure {
+        "aws" => (format!(".aws_credentials_{suffix}.bak"), format!(
+            "[production]\naws_access_key_id = AKIAIOSFODNN7FAK{}\naws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYDUMMY00{suffix}\n", suffix.to_ascii_uppercase())),
+        "ssh" => (format!("id_rsa_prod_{suffix}"), format!(
+            "-----BEGIN RSA PRIVATE KEY-----\nU2ltdWxhdGVkS2V5TWF0ZXJpYWxPbkZha2VJZA{suffix}\n-----END RSA PRIVATE KEY-----\n")),
+        "environment" => (format!(".env.production.{suffix}"), format!(
+            "APP_ENV=production\nDATABASE_URL=postgresql://app:dev{suffix}@db.example.invalid:5432/app\nAPI_TOKEN=sk_test_{suffix}0000000000000000\n")),
+        "kubernetes" => (format!("kubeconfig_cluster_{suffix}.yaml"), format!(
+            "apiVersion: v1\nkind: Config\nclusters:\n- name: prod\n  cluster:\n    server: https://cluster.example.invalid\ncontexts:\n- name: prod-admin\n  context:\n    cluster: prod\n    user: admin\ncurrent-context: prod-admin\nusers:\n- name: admin\n  user:\n    token: dummy-{suffix}\n")),
+        "wallet" => (format!("wallet_recovery_seed_{suffix}.txt"), format!(
+            "Production recovery reference {suffix}\nanchor drift forest silver meadow cabin river zebra maple letter moon placeholder\n")),
+        _ => return None,
+    };
+    Some((name, contents))
 }
