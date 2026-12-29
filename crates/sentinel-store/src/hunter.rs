@@ -68,11 +68,7 @@ impl AlertStore {
 
         let mut statement = conn.prepare(&sql).context("Hunt SQL failed validation")?;
         ensure!(statement.readonly(), "Hunt must be read-only");
-        let columns: Vec<String> = statement
-            .column_names()
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
+        let columns: Vec<String> = statement.column_names().map(str::to_owned).collect();
         let mut rows = statement.query([])?;
         let mut result = Vec::new();
         let mut size = 0;
@@ -131,12 +127,29 @@ fn authorize(context: AuthContext<'_>) -> Authorization {
             table_name: "sentinel_hunt_rows",
             column_name: "",
         } if context.database_name.is_none() => true,
-        AuthAction::Function { function_name } => match function_name {
-            "count" | "min" | "max" | "sum" | "avg" | "coalesce" | "ifnull" | "lower" | "upper"
-            | "like" | "glob" | "date" | "datetime" | "strftime" | "unixepoch" | "json_extract"
-            | "json_type" | "json_array_length" | "length" | "instr" => true,
-            _ => false,
-        },
+        AuthAction::Function { function_name } => matches!(
+            function_name,
+            "count"
+                | "min"
+                | "max"
+                | "sum"
+                | "avg"
+                | "coalesce"
+                | "ifnull"
+                | "lower"
+                | "upper"
+                | "like"
+                | "glob"
+                | "date"
+                | "datetime"
+                | "strftime"
+                | "unixepoch"
+                | "json_extract"
+                | "json_type"
+                | "json_array_length"
+                | "length"
+                | "instr"
+        ),
         _ => false,
     };
     if allowed {

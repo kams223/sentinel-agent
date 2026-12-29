@@ -35,7 +35,7 @@ fn disk_encryption() -> Option<bool> {
             let fields = line.split_whitespace().take(5).collect::<Vec<_>>();
             (fields.len() == 5 && fields[4] == "/").then(|| fields[2])
         })
-        .last()?;
+        .next_back()?;
     let (major, minor) = device.split_once(':')?;
     major.parse::<u32>().ok()?;
     minor.parse::<u32>().ok()?;

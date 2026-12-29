@@ -194,10 +194,10 @@ impl CustomRuleEngine {
         self.rules
             .iter()
             .filter(|rule| {
-                let target_matches = match (rule.target, process) {
-                    (Target::Any, _) | (Target::Bytes, None) | (Target::Process, Some(_)) => true,
-                    _ => false,
-                };
+                let target_matches = matches!(
+                    (rule.target, process),
+                    (Target::Any, _) | (Target::Bytes, None) | (Target::Process, Some(_))
+                );
                 let name_matches = rule.process_name.as_deref().is_none_or(|name| {
                     process.is_some_and(|process| process.eq_ignore_ascii_case(name))
                 });

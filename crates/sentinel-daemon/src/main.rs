@@ -192,13 +192,15 @@ async fn run_daemon(
     let (telemetry_status, telemetry) = tokio::sync::watch::channel(Default::default());
     let ipc = IpcServer::bind(
         &default_endpoint()?,
-        Arc::clone(&store),
-        Arc::clone(&processes),
-        Arc::clone(&audit_only),
-        analyzer.clone(),
-        create_network_controller(),
-        Arc::clone(&posture),
-        telemetry,
+        sentinel_daemon::ipc::IpcServices {
+            store: Arc::clone(&store),
+            processes: Arc::clone(&processes),
+            audit_only: Arc::clone(&audit_only),
+            analyzer: analyzer.clone(),
+            network: create_network_controller(),
+            posture: Arc::clone(&posture),
+            telemetry,
+        },
     )
     .await
     .context("could not bind local IPC endpoint")?;

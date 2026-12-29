@@ -189,17 +189,27 @@ struct State {
     export_slot: tokio::sync::Semaphore,
 }
 
+pub struct IpcServices {
+    pub store: Arc<AlertStore>,
+    pub processes: Arc<ManagedProcesses>,
+    pub audit_only: Arc<AtomicBool>,
+    pub analyzer: Option<Arc<ForensicAnalyzer>>,
+    pub network: Arc<dyn NetworkController>,
+    pub posture: Arc<PostureMonitor>,
+    pub telemetry: tokio::sync::watch::Receiver<KernelTelemetryStatus>,
+}
+
 impl IpcServer {
-    pub async fn bind(
-        endpoint: &str,
-        store: Arc<AlertStore>,
-        processes: Arc<ManagedProcesses>,
-        audit_only: Arc<AtomicBool>,
-        analyzer: Option<Arc<ForensicAnalyzer>>,
-        network: Arc<dyn NetworkController>,
-        posture: Arc<PostureMonitor>,
-        telemetry: tokio::sync::watch::Receiver<KernelTelemetryStatus>,
-    ) -> Result<Self> {
+    pub async fn bind(endpoint: &str, services: IpcServices) -> Result<Self> {
+        let IpcServices {
+            store,
+            processes,
+            audit_only,
+            analyzer,
+            network,
+            posture,
+            telemetry,
+        } = services;
         let listener = platform::Listener::bind(endpoint).await?;
         let enricher = match ThreatEnricher::new(EnrichmentConfig::from_env()) {
             Ok(client) => Some(client),

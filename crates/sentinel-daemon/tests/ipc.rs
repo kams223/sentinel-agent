@@ -95,18 +95,20 @@ async fn local_client_queries_alerts_and_controls_only_managed_pids() -> Result<
     let audit_only = Arc::new(AtomicBool::new(true));
     let server = IpcServer::bind(
         endpoint,
-        Arc::new(store),
-        processes,
-        Arc::clone(&audit_only),
-        None,
-        Arc::new(sentinel_core::AuditNetworkController),
-        Arc::new(sentinel_daemon::posture::PostureMonitor::default()),
-        tokio::sync::watch::channel(sentinel_core::KernelTelemetryStatus {
-            backend_name: "User-Space Poll".into(),
-            is_kernel_mode: false,
-            fallback_reason: Some("fixture access denied".into()),
-        })
-        .1,
+        sentinel_daemon::ipc::IpcServices {
+            store: Arc::new(store),
+            processes,
+            audit_only: Arc::clone(&audit_only),
+            analyzer: None,
+            network: Arc::new(sentinel_core::AuditNetworkController),
+            posture: Arc::new(sentinel_daemon::posture::PostureMonitor::default()),
+            telemetry: tokio::sync::watch::channel(sentinel_core::KernelTelemetryStatus {
+                backend_name: "User-Space Poll".into(),
+                is_kernel_mode: false,
+                fallback_reason: Some("fixture access denied".into()),
+            })
+            .1,
+        },
     )
     .await?;
     #[cfg(unix)]

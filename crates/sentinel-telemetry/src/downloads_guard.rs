@@ -125,7 +125,7 @@ async fn run(
                     match task::spawn_blocking(move || inspect_stable(&scanned_path)).await? {
                         Scan::Ready(report) => {
                             if report.verdict != InspectionVerdict::Safe
-                                && tx.send(SecurityEvent::MaliciousDownloadDetected { report }).await.is_err()
+                                && tx.send(SecurityEvent::MaliciousDownloadDetected { report: *report }).await.is_err()
                             {
                                 return Ok(());
                             }
@@ -140,7 +140,7 @@ async fn run(
 }
 
 enum Scan {
-    Ready(ArtifactReport),
+    Ready(Box<ArtifactReport>),
     Changed,
     Unavailable,
 }
@@ -160,7 +160,7 @@ fn inspect_stable(path: &Path) -> Scan {
     let report = inspect_file(path);
     match file_stamp(path) {
         Some(after) if before != after => Scan::Changed,
-        Some(_) => report.map_or(Scan::Unavailable, Scan::Ready),
+        Some(_) => report.map_or(Scan::Unavailable, |report| Scan::Ready(Box::new(report))),
         None => Scan::Unavailable,
     }
 }

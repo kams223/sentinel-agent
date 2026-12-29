@@ -279,7 +279,9 @@ fn integer(event: &EVENT_RECORD, name: &str) -> Option<u32> {
 fn string(event: &EVENT_RECORD, name: &str) -> Option<String> {
     let bytes = property(event, name)?;
     let wide: Vec<_> = bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
         .take_while(|&unit| unit != 0)
         .collect();

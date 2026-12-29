@@ -253,7 +253,7 @@ fn scan_pe_imports<'a>(
     // Read only the bounded named-import tables. Certificates, resources,
     // runtime data and all executable instructions are outside this parser.
     let mut remaining = 8192;
-    for descriptor in directory.chunks_exact(20).take(256) {
+    for descriptor in directory.as_chunks::<20>().0.iter().take(256) {
         let Ok(first) = descriptor[..4].try_into() else {
             break;
         };
@@ -441,7 +441,7 @@ fn extract_iocs(bytes: &[u8]) -> Vec<String> {
     // units at either alignment and reuse a bounded buffer without transcribing the file.
     let mut text = String::with_capacity(SCAN_WINDOW);
     for offset in 0..2 {
-        for pair in bytes[offset..].chunks_exact(2) {
+        for pair in bytes[offset..].as_chunks::<2>().0 {
             if pair[1] == 0 && printable(pair[0]) {
                 text.push(char::from(pair[0]));
                 if text.len() < SCAN_WINDOW {
