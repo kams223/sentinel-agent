@@ -268,7 +268,7 @@ pub fn uninstall() -> Result<()> {
             );
         }
     }
-    fs::remove_file(service.definition)?;
+    fs::remove_file(&service.definition)?;
     #[cfg(target_os = "linux")]
     run(service.systemctl().arg("daemon-reload"))?;
     println!("Unregistered Sentinel. Local alert data was retained.");
