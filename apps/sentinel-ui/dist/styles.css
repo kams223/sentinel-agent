@@ -375,3 +375,17 @@ button:disabled { cursor: wait; opacity: .6; }
 
 .custom-rule-controls { align-items: center; justify-content: space-between; margin-top: 8px; }
 #custom-rule-status { color: var(--muted); font-size: 11px; }
+
+.license-badge { padding: 4px 8px; border: 1px solid var(--line); border-radius: 20px; background: rgba(140, 180, 190, .08); color: #cfe4e5; font-size: 11px; cursor: pointer; white-space: nowrap; }
+[data-paid="true"] #license-badge { color: #a1e8c6; }
+.companion:not([data-paid="true"]) .paid-inspection,
+.companion[data-paid="true"] .inspection-upgrade { display: none; }
+.inspection-upgrade { margin: 6px 0; }
+.license-dialog { width: min(310px, 82vw); }
+.license-dialog label { display: block; margin-top: 9px; color: var(--muted); font-size: 12px; }
+.license-dialog input { box-sizing: border-box; width: 100%; min-width: 0; padding: 7px; margin-top: 3px; border: 1px solid var(--line); border-radius: 6px; background: #111822; color: #e6eef5; }
+.license-machine-row { display: grid; grid-template-columns: 1fr auto; gap: 6px; align-items: center; }
+.license-dialog dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 9px; font-size: 12px; }
+.license-dialog dt { color: var(--muted); }
+.license-dialog dd { margin: 0; overflow-wrap: anywhere; }
+#license-feedback:empty, #license-details:empty { display: none; }

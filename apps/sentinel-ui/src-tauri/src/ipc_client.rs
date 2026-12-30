@@ -5,6 +5,8 @@ use sentinel_core::ipc::{IpcRequest, IpcResponse};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::time::timeout;
 
+pub const DAEMON_OFFLINE: &str = "Sentinel daemon is offline.";
+
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 const CHAT_TIMEOUT: Duration = Duration::from_secs(330);
 const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
@@ -33,7 +35,7 @@ pub async fn send(request: IpcRequest) -> Result<IpcResponse, String> {
         .map_err(|_| "Sentinel daemon did not accept the connection in time.".to_owned())?
         .map_err(|error| match error.kind() {
             io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
-                "Sentinel daemon is offline.".to_owned()
+                DAEMON_OFFLINE.to_owned()
             }
             io::ErrorKind::PermissionDenied => "Access to Sentinel daemon was denied.".to_owned(),
             _ => format!("Could not connect to Sentinel daemon: {error}"),

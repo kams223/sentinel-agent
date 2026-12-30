@@ -11,7 +11,7 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken}
 
 use crate::ProcessHandle;
 
-fn pipe_sddl() -> io::Result<String> {
+fn current_user_sid() -> io::Result<String> {
     let mut token = ptr::null_mut();
     // SAFETY: The current process pseudo-handle is valid and token is writable.
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
@@ -52,7 +52,14 @@ fn pipe_sddl() -> io::Result<String> {
         LocalFree(sid.cast());
         string
     };
-    Ok(format!("D:P(A;;GA;;;{string})(A;;GA;;;BA)(A;;GA;;;SY)"))
+    Ok(string)
+}
+
+fn pipe_sddl() -> io::Result<String> {
+    Ok(format!(
+        "D:P(A;;GA;;;{})(A;;GA;;;BA)(A;;GA;;;SY)",
+        current_user_sid()?
+    ))
 }
 
 fn local_pipe_options(first: bool) -> ServerOptions {
@@ -97,6 +104,67 @@ pub fn create_private_pipe(name: &str, first: bool) -> io::Result<NamedPipeServe
     result
 }
 
+pub fn protect_license_file(path: &std::path::Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Security::Authorization::{SetNamedSecurityInfoW, SE_FILE_OBJECT};
+    use windows_sys::Win32::Security::{
+        GetSecurityDescriptorDacl, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+    };
+
+    let sddl: Vec<u16> = format!("D:P(A;;GA;;;{})", current_user_sid()?)
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: The input is NUL-terminated and the output is writable.
+    if unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            1,
+            &mut descriptor,
+            ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let mut dacl = ptr::null_mut();
+    let mut present = 0;
+    let mut defaulted = 0;
+    // SAFETY: The descriptor is valid and all outputs are writable.
+    let result = if unsafe {
+        GetSecurityDescriptorDacl(descriptor, &mut present, &mut dacl, &mut defaulted)
+    } == 0
+    {
+        Err(io::Error::last_os_error())
+    } else if present == 0 || dacl.is_null() {
+        Err(io::Error::other(
+            "license file security descriptor has no DACL",
+        ))
+    } else {
+        let filename: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: The path is NUL-terminated and the DACL stays live until the call returns.
+        let code = unsafe {
+            SetNamedSecurityInfoW(
+                filename.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                dacl,
+                ptr::null_mut(),
+            )
+        };
+        if code == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::from_raw_os_error(code as i32))
+        }
+    };
+    // SAFETY: The descriptor is owned here and no borrowed DACL is used after this point.
+    unsafe { LocalFree(descriptor) };
+    result
+}
 #[cfg(test)]
 mod tests {
     use super::*;

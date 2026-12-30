@@ -7,10 +7,12 @@ use crate::{
 
 pub const MAX_CHAT_QUESTION_BYTES: usize = 1000;
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum IpcRequest {
     Ping,
+    GetLicenseStatus,
+    ActivateLicense { key: String },
     EnrichIoc { ioc: String, ioc_type: IocType },
     SetMode { audit_only: bool },
     GetRecentAlerts { limit: usize },
@@ -68,6 +70,8 @@ pub enum IpcResponse {
         stats: Option<DaemonStats>,
         #[serde(default)]
         telemetry: KernelTelemetryStatus,
+        #[serde(default)]
+        license: crate::license::LicenseStatus,
     },
     RecentAlerts {
         alerts: Vec<AlertWithTriage>,
@@ -89,7 +93,13 @@ pub enum IpcResponse {
     MemoryScanResult(crate::MemoryScanReport),
     EnrichmentResult(EnrichmentReport),
     NetworkStatus(NetworkStatus),
-    PostureReport(SystemPostureReport),
+    PostureReport {
+        #[serde(flatten)]
+        posture: SystemPostureReport,
+        #[serde(default)]
+        license: crate::license::LicenseStatus,
+    },
+    LicenseStatus(crate::license::LicenseStatus),
     CustomRulesStatus(crate::CustomRulesStatus),
     MitreCoverage(crate::mitre::MitreCoverageSummary),
     ForensicBundleExported {

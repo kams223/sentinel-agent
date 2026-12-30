@@ -173,6 +173,7 @@ pub struct IpcServer {
 }
 
 struct State {
+    license: Arc<Mutex<crate::license::LocalLicense>>,
     store: Arc<AlertStore>,
     processes: Arc<ManagedProcesses>,
     audit_only: Arc<AtomicBool>,
@@ -211,6 +212,7 @@ impl IpcServer {
             telemetry,
         } = services;
         let listener = platform::Listener::bind(endpoint).await?;
+        let license = task::spawn_blocking(crate::license::LocalLicense::load).await?;
         let enricher = match ThreatEnricher::new(EnrichmentConfig::from_env()) {
             Ok(client) => Some(client),
             Err(error) => {
@@ -224,6 +226,7 @@ impl IpcServer {
         Ok(Self {
             listener,
             state: Arc::new(State {
+                license: Arc::new(Mutex::new(license)),
                 store,
                 processes,
                 audit_only,
@@ -286,6 +289,17 @@ async fn serve_client(
     Ok(())
 }
 
+async fn license_status(state: &State) -> Result<sentinel_core::license::LicenseStatus> {
+    let license = Arc::clone(&state.license);
+    task::spawn_blocking(move || {
+        Ok(license
+            .lock()
+            .map_err(|_| anyhow::anyhow!("license state unavailable"))?
+            .status())
+    })
+    .await?
+}
+
 async fn dispatch(request: IpcRequest, state: &State) -> Result<IpcResponse> {
     match request {
         IpcRequest::EnrichIoc { ioc, ioc_type } => {
@@ -310,12 +324,27 @@ async fn dispatch(request: IpcRequest, state: &State) -> Result<IpcResponse> {
         IpcRequest::ReloadCustomRules => Ok(IpcResponse::CustomRulesStatus(
             crate::custom_rules::reload(true).await?,
         )),
-        IpcRequest::GetPostureReport => Ok(IpcResponse::PostureReport(
-            state
+        IpcRequest::GetLicenseStatus => {
+            Ok(IpcResponse::LicenseStatus(license_status(state).await?))
+        }
+        IpcRequest::ActivateLicense { key } => {
+            let license = Arc::clone(&state.license);
+            let status = task::spawn_blocking(move || {
+                license
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("license state unavailable"))?
+                    .activate(&key)
+            })
+            .await??;
+            Ok(IpcResponse::LicenseStatus(status))
+        }
+        IpcRequest::GetPostureReport => Ok(IpcResponse::PostureReport {
+            posture: state
                 .posture
                 .snapshot(state.audit_only.load(Ordering::SeqCst))
                 .await,
-        )),
+            license: license_status(state).await?,
+        }),
         IpcRequest::ExportForensicBundle => {
             let _permit = state
                 .export_slot
@@ -371,6 +400,7 @@ async fn dispatch(request: IpcRequest, state: &State) -> Result<IpcResponse> {
                     DaemonMode::ActiveDefense
                 },
                 stats: Some(stats),
+                license: license_status(state).await?,
                 telemetry: state.telemetry.borrow().clone(),
             })
         }

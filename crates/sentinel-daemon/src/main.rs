@@ -94,6 +94,10 @@ struct Args {
 
 #[derive(Subcommand)]
 enum ServiceCommand {
+    /// Verify and save an offline Pro or Enterprise license.
+    ActivateLicense { key: String },
+    /// Show the effective tier and machine ID.
+    LicenseStatus,
     /// List recorded decoys as newline-delimited JSON.
     ListDecoys,
     /// Acknowledge a missing decoy and recreate it at the recorded path.
@@ -112,6 +116,12 @@ enum ServiceCommand {
 fn main() -> Result<()> {
     let args = Args::parse();
     match args.command {
+        Some(ServiceCommand::ActivateLicense { key }) => {
+            print_license_status(&sentinel_daemon::license::LocalLicense::load().activate(&key)?)
+        }
+        Some(ServiceCommand::LicenseStatus) => {
+            print_license_status(&sentinel_daemon::license::LocalLicense::load().status())
+        }
         Some(ServiceCommand::ListDecoys) => {
             for entry in open_alert_store(&args.db_path)?.canary_manifest()? {
                 print_json_line(&entry)?;
@@ -139,6 +149,31 @@ fn main() -> Result<()> {
         }),
         None => runtime()?.block_on(run_daemon(args, foreground_shutdown())),
     }
+}
+
+fn print_license_status(status: &sentinel_core::license::LicenseStatus) -> Result<()> {
+    use time::format_description::well_known::Rfc3339;
+    let expiration = match status.exp {
+        Some(exp) => {
+            time::OffsetDateTime::from_unix_timestamp(i64::try_from(exp)?)?.format(&Rfc3339)?
+        }
+        None if status.sub.is_some() => "Perpetual".into(),
+        None => "—".into(),
+    };
+    println!("Tier: {:?}", status.tier);
+    println!("Subscriber: {}", status.sub.as_deref().unwrap_or("—"));
+    println!(
+        "Seats: {}",
+        status
+            .seats
+            .map_or_else(|| "—".into(), |seats| seats.to_string())
+    );
+    println!("Expiration: {expiration}");
+    println!(
+        "Machine ID: {}",
+        status.machine_id.as_deref().unwrap_or("Unavailable")
+    );
+    Ok(())
 }
 
 fn runtime() -> Result<tokio::runtime::Runtime> {

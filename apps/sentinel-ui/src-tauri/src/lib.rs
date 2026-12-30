@@ -93,6 +93,41 @@ async fn reload_custom_rules() -> Result<Value, String> {
 }
 
 #[tauri::command]
+async fn get_license_status() -> Result<Value, String> {
+    let reply = match ipc_client::send(IpcRequest::GetLicenseStatus).await {
+        Ok(reply @ IpcResponse::LicenseStatus(_)) => reply,
+        Err(error) if error == ipc_client::DAEMON_OFFLINE => {
+            let status = tokio::task::spawn_blocking(|| {
+                #[cfg(target_os = "linux")]
+                use sentinel_os_linux as platform;
+                #[cfg(target_os = "macos")]
+                use sentinel_os_macos as platform;
+                #[cfg(windows)]
+                use sentinel_os_windows as platform;
+                use sentinel_core::license::{default_license_path, load_license_status};
+                let path = dirs::home_dir().as_deref().map(default_license_path);
+                load_license_status(path.as_deref(), platform::local_machine_id())
+            }).await.map_err(|_| "Could not read local license status.".to_owned())?;
+            IpcResponse::LicenseStatus(status)
+        }
+        Err(error) => return Err(error),
+        Ok(_) => return Err("Sentinel returned an unexpected license response.".into()),
+    };
+    to_json(reply)
+}
+
+#[tauri::command]
+async fn activate_license(key: String) -> Result<Value, String> {
+    if key.len() > sentinel_core::license::MAX_LICENSE_BYTES {
+        return Err("License key is too long.".into());
+    }
+    match ipc_client::send(IpcRequest::ActivateLicense { key }).await? {
+        reply @ IpcResponse::LicenseStatus(_) => to_json(reply),
+        _ => Err("Sentinel returned an unexpected activation response.".into()),
+    }
+}
+
+#[tauri::command]
 async fn get_posture_report() -> Result<Value, String> {
     let response = ipc_client::send(IpcRequest::GetPostureReport).await?;
     serde_json::to_value(response).map_err(|error| error.to_string())
@@ -218,6 +253,8 @@ pub fn run() -> tauri::Result<()> {
             inspect_artifact,
             get_network_status,
             get_posture_report,
+            get_license_status,
+            activate_license,
             get_custom_rules_status,
             reload_custom_rules,
             get_mitre_coverage,
