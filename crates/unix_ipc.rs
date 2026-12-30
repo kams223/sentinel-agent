@@ -84,3 +84,11 @@ pub fn restrict_database_file(path: &Path) -> io::Result<()> {
     }
     file.set_permissions(fs::Permissions::from_mode(0o600))
 }
+
+pub fn protect_license_file(path: &Path) -> io::Result<()> {
+    let directory = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing license directory"))?;
+    check_directory(directory, false)?;
+    restrict_database_file(path)
+}

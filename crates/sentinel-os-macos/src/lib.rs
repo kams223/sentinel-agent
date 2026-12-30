@@ -59,4 +59,21 @@ pub mod esf;
 
 #[path = "../../unix_ipc.rs"]
 mod unix_ipc;
-pub use unix_ipc::{check_private_runtime, local_socket_path, restrict_database_file};
+pub use unix_ipc::{
+    check_private_runtime, local_socket_path, protect_license_file, restrict_database_file,
+};
+
+pub fn local_machine_id() -> Option<String> {
+    let output = std::process::Command::new("/usr/sbin/ioreg")
+        .args(["-rd1", "-c", "IOPlatformExpertDevice"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = std::str::from_utf8(&output.stdout).ok()?;
+    let (_, identifier) = text
+        .lines()
+        .find_map(|line| line.split_once(r#""IOPlatformUUID" = "#))?;
+    sentinel_core::license::machine_fingerprint(identifier.trim().trim_matches('"'))
+}

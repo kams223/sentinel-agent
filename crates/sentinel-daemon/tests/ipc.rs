@@ -152,6 +152,15 @@ async fn local_client_queries_alerts_and_controls_only_managed_pids() -> Result<
 
     let initial = exchange(&mut client, json!({"cmd":"ping"})).await?;
     assert_eq!(initial["mode"], "audit_only");
+    let license = exchange(&mut client, json!({"cmd":"get_license_status"})).await?;
+    assert_eq!(license["type"], "license_status");
+    assert_eq!(license["tier"], initial["license"]["tier"]);
+    let invalid = exchange(
+        &mut client,
+        json!({"cmd":"activate_license","key":"invalid"}),
+    )
+    .await?;
+    assert_eq!(invalid["type"], "error");
     let pong = exchange(&mut client, json!({"cmd":"set_mode","audit_only":false})).await?;
     assert!(!audit_only.load(Ordering::SeqCst));
     assert_eq!(
@@ -160,6 +169,7 @@ async fn local_client_queries_alerts_and_controls_only_managed_pids() -> Result<
             "type": "pong",
             "status": "running",
             "mode": "active_defense",
+            "license": initial["license"],
             "telemetry": {
                 "backend_name": "User-Space Poll",
                 "is_kernel_mode": false,

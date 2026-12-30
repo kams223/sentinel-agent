@@ -76,4 +76,15 @@ pub mod proc_events;
 
 #[path = "../../unix_ipc.rs"]
 mod unix_ipc;
-pub use unix_ipc::{check_private_runtime, local_socket_path, restrict_database_file};
+pub use unix_ipc::{
+    check_private_runtime, local_socket_path, protect_license_file, restrict_database_file,
+};
+
+pub fn local_machine_id() -> Option<String> {
+    ["/etc/machine-id", "/var/lib/dbus/machine-id"]
+        .into_iter()
+        .find_map(|path| {
+            let value = std::fs::read_to_string(path).ok()?;
+            sentinel_core::license::machine_fingerprint(&value)
+        })
+}

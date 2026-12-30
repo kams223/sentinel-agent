@@ -4,7 +4,7 @@
 
 mod pipe_security;
 
-pub use pipe_security::create_private_pipe;
+pub use pipe_security::{create_private_pipe, protect_license_file};
 
 use std::io;
 
@@ -175,3 +175,18 @@ mod posture;
 pub use posture::posture_os_checks;
 
 pub mod etw;
+
+pub fn local_machine_id() -> Option<String> {
+    use winreg::{
+        enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY},
+        RegKey,
+    };
+    let key = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(
+            r"SOFTWARE\Microsoft\Cryptography",
+            KEY_READ | KEY_WOW64_64KEY,
+        )
+        .ok()?;
+    let identifier: String = key.get_value("MachineGuid").ok()?;
+    sentinel_core::license::machine_fingerprint(&identifier)
+}

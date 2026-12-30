@@ -24,6 +24,94 @@ const postureChecks = document.querySelector("#posture-checks");
 const exportButton = document.querySelector("#export-report");
 const exportToast = document.querySelector("#export-toast");
 let postureReport;
+const licenseBadge = document.querySelector("#license-badge");
+const licenseDialog = document.querySelector("#license-dialog");
+const licenseDetails = document.querySelector("#license-details");
+const licenseMachine = document.querySelector("#license-machine");
+const copyMachine = document.querySelector("#copy-machine");
+const licenseForm = document.querySelector("#license-form");
+const licenseKey = document.querySelector("#license-key");
+const licenseFeedback = document.querySelector("#license-feedback");
+const submitLicense = document.querySelector("#submit-license");
+const tierLabels = { community: "Community", pro: "Pro", enterprise: "Enterprise" };
+let licenseStatus;
+let licenseRevision = 0;
+
+function hasPro() {
+  return licenseStatus?.tier === "pro" || licenseStatus?.tier === "enterprise";
+}
+
+function renderLicense(status) {
+  licenseStatus = status;
+  const tier = tierLabels[status?.tier] || "Community";
+  licenseBadge.textContent = tier;
+  licenseBadge.title = "Manage Sentinel license";
+  panel.dataset.paid = String(hasPro());
+  licenseMachine.value = status?.machine_id || "Unavailable";
+  copyMachine.disabled = !status?.machine_id;
+  licenseDetails.replaceChildren();
+  if (status?.sub) {
+    const date = status.exp == null ? null : new Date(status.exp * 1000);
+    const expiry = date
+      ? Number.isNaN(date.getTime()) ? "Unix timestamp " + status.exp : date.toISOString().slice(0, 10) + " UTC"
+      : "Perpetual";
+    for (const [label, value] of [["Tier", tier], ["Subscriber", status.sub], ["Seats", status.seats], ["Expiration", expiry]]) {
+      licenseDetails.append(node("dt", "", label), node("dd", "", value));
+    }
+  }
+}
+
+async function openLicense() {
+  if (licenseDialog.open) return;
+  licenseFeedback.textContent = "";
+  licenseDialog.showModal();
+  const revision = licenseRevision;
+  try {
+    const status = await invoke("get_license_status");
+    if (revision === licenseRevision) renderLicense(status);
+  } catch (error) {
+    if (revision === licenseRevision) licenseFeedback.textContent = message(error);
+  }
+}
+
+licenseBadge.addEventListener("click", () => void openLicense());
+document.querySelector("#close-license").addEventListener("click", () => licenseDialog.close());
+licenseDialog.addEventListener("close", () => { licenseKey.value = ""; });
+copyMachine.addEventListener("click", async () => {
+  if (!licenseStatus?.machine_id) return;
+  try {
+    await navigator.clipboard.writeText(licenseStatus.machine_id);
+    licenseFeedback.textContent = "Machine ID copied.";
+  } catch {
+    licenseMachine.select();
+    licenseFeedback.textContent = document.execCommand("copy")
+      ? "Machine ID copied."
+      : "Machine ID selected. Use your system copy shortcut.";
+  }
+});
+licenseForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  if (submitLicense.disabled) return;
+  const key = licenseKey.value.trim();
+  if (!key) return;
+  ++licenseRevision;
+  submitLicense.disabled = true;
+  licenseFeedback.textContent = "Verifying license…";
+  try {
+    const status = await invoke("activate_license", { key });
+    if (status?.type !== "license_status") throw new Error("Unexpected activation response.");
+    renderLicense(status);
+    licenseKey.value = "";
+    licenseFeedback.textContent = tierLabels[status.tier] + " activated.";
+    renderPosture();
+  } catch (error) {
+    licenseFeedback.textContent = message(error);
+  } finally {
+    ++licenseRevision;
+    submitLicense.disabled = false;
+  }
+});
+
 const customRuleStatus = document.querySelector("#custom-rule-status");
 const reloadRulesButton = document.querySelector("#reload-custom-rules");
 let reloadingRules = false;
@@ -461,6 +549,7 @@ async function refresh() {
   try {
     const networkPoll = networkRevision;
     const ruleRevision = customRuleRevision;
+    const currentLicenseRevision = licenseRevision;
     const [status, feed, network, posture, customRules] = await Promise.allSettled([
       invoke("get_daemon_status"),
       invoke("fetch_recent_alerts", { limit: 20 }),
@@ -472,6 +561,12 @@ async function refresh() {
     const statusLive = status.status === "fulfilled" &&
       (status.value?.mode === "active_defense" || status.value?.mode === "audit_only");
     mode = statusLive ? status.value.mode : "offline";
+    const latestLicense = statusLive ? status.value.license
+      : await invoke("get_license_status").catch(() => undefined);
+    if (revision !== modeRevision) return;
+    if (!submitLicense.disabled && currentLicenseRevision === licenseRevision) {
+      renderLicense(latestLicense);
+    }
     if (!reloadingRules && ruleRevision === customRuleRevision) {
       renderRuleStatus(statusLive && customRules.status === "fulfilled" ? customRules.value : undefined);
     }
@@ -548,8 +643,8 @@ mitreCard.addEventListener("toggle", () => { void refreshMitre(); });
 setInterval(() => { void refreshMitre(); }, 15000);
 
 function renderPosture() {
-  exportButton.disabled = exporting || mode === "offline" || mode === "connecting";
-  exportButton.textContent = exporting ? "Exporting…" : "Export Report";
+  exportButton.disabled = exporting || (hasPro() && (mode === "offline" || mode === "connecting"));
+  exportButton.textContent = exporting ? "Exporting…" : hasPro() ? "Export Report" : "Export Report · Pro";
   const signature = JSON.stringify(postureReport);
   if (signature === lastPosture && postureReport) return;
   lastPosture = signature;
@@ -569,6 +664,7 @@ function renderPosture() {
 }
 
 exportButton.addEventListener("click", async () => {
+  if (!hasPro()) { await openLicense(); return; }
   if (exporting) return;
   exporting = true;
   renderPosture();
@@ -920,7 +1016,14 @@ function inspectionCard(report, showTarget = true) {
   } else {
     card.append(node("p", "", "No static indicators found. This check cannot establish that an artifact is safe."));
   }
-  if (report.reverse_engineering) card.append(binaryBreakdown(report.reverse_engineering));
+  if (report.reverse_engineering) {
+    const proDetails = binaryBreakdown(report.reverse_engineering);
+    proDetails.classList.add("paid-inspection");
+    const upgrade = node("button", "license-badge inspection-upgrade", "Advanced binary details · Pro");
+    upgrade.type = "button";
+    upgrade.addEventListener("click", () => void openLicense());
+    card.append(proDetails, upgrade);
+  }
   const indicator = artifactIndicator(report);
   if (indicator) card.append(enrichmentPanel(...indicator));
   if (report.ai_summary) card.append(detailLine("AI advice", report.ai_summary));

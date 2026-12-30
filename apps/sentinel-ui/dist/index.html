@@ -14,6 +14,7 @@
           <span class="status-orb" aria-hidden="true"></span>
           <h1 data-tauri-drag-region>Sentinel</h1>
         </div>
+        <button class="license-badge" id="license-badge" type="button" aria-haspopup="dialog">Community</button>
         <button class="mode-badge" id="mode-badge" type="button" aria-controls="mode-popover" aria-expanded="false" disabled>Connecting</button>
         <button class="tray-button" type="button" id="hide-window" aria-label="Minimize to tray" title="Minimize to tray">
           <span aria-hidden="true"></span>
@@ -66,6 +67,26 @@
           <span id="network-feedback" role="status"></span>
         </div>
       </section>
+      <dialog id="license-dialog" class="network-confirm license-dialog" aria-labelledby="license-title">
+        <h2 id="license-title">Activate Sentinel Pro</h2>
+        <dl id="license-details"></dl>
+        <label for="license-machine">Machine ID</label>
+        <div class="license-machine-row">
+          <input id="license-machine" type="text" readonly>
+          <button id="copy-machine" type="button" disabled>Copy</button>
+        </div>
+        <form id="license-form">
+          <label for="license-key">License key</label>
+          <input id="license-key" type="password" placeholder="SENTINEL-PRO-…" autocomplete="off"
+            autocapitalize="off" spellcheck="false" maxlength="16384" required>
+          <p id="license-feedback" role="status"></p>
+          <div class="actions">
+            <button id="close-license" type="button">Close</button>
+            <button id="submit-license" type="submit">Activate</button>
+          </div>
+        </form>
+      </dialog>
+
       <dialog id="network-confirm" class="network-confirm" aria-labelledby="network-confirm-title"
               aria-describedby="network-confirm-copy">
         <h2 id="network-confirm-title"></h2>
