@@ -140,7 +140,7 @@ Most security tools are either noisy, resource-heavy antivirus suites or cloud-t
 
 ```bash
 
-git clone https://github.com
+git clone https://github.com/kams223/sentinel-agent.git
 
 cd sentinel-agent
 
