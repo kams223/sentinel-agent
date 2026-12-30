@@ -4,6 +4,7 @@ pub mod custom_rules;
 pub use custom_rules::{CustomRuleEngine, CustomRulesStatus, RuleMatch};
 pub mod events;
 pub mod ipc;
+pub mod license;
 pub mod memory;
 pub mod mitre;
 pub use memory::{MemoryFinding, MemoryScanReport};

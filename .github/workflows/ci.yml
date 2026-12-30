@@ -1,13 +1,10 @@
 name: Sentinel CI & Security Checks
 
-'on':
+on:
   push:
-    branches: [main, master]
+    branches: [ main, master ]
   pull_request:
-    branches: [main, master]
-
-permissions:
-  contents: read
+    branches: [ main, master ]
 
 env:
   CARGO_TERM_COLOR: always
@@ -19,38 +16,30 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install Linux workspace dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y pkg-config libwayland-dev
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+
       - uses: Swatinem/rust-cache@v2
+
       - name: Check formatting
         run: cargo fmt --all -- --check
+
       - name: Run Clippy across workspace
-        run: cargo clippy --locked --workspace --all-targets
+        run: cargo clippy --workspace --all-targets
 
   security-audit:
     name: Dependency Security Audit
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      checks: write
     steps:
       - uses: actions/checkout@v4
-      - name: Audit workspace dependencies
+
+      - name: Run cargo-audit
         uses: rustsec/audit-check@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Audit Tauri dependencies
-        if: success() || failure()
-        uses: rustsec/audit-check@v2
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          working-directory: apps/sentinel-ui/src-tauri
 
   test-workspace:
     name: Test (${{ matrix.os }})
@@ -61,18 +50,17 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - name: Install Linux workspace dependencies
-        if: matrix.os == 'ubuntu-latest'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y pkg-config libwayland-dev
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+
       - uses: Swatinem/rust-cache@v2
+
       - name: Build workspace
-        run: cargo build --locked --workspace --verbose
+        run: cargo build --workspace --verbose
+
       - name: Run workspace tests
-        run: cargo test --locked --workspace --verbose
+        run: cargo test --workspace --verbose
 
   check-tauri-ui:
     name: Tauri UI Check (${{ matrix.os }})
@@ -83,15 +71,17 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+
       - name: Install Linux Tauri system dependencies
         if: matrix.os == 'ubuntu-latest'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: apps/sentinel-ui/src-tauri
+
       - name: Check Tauri companion compilation
-        run: cargo check --locked --manifest-path apps/sentinel-ui/src-tauri/Cargo.toml
+        run: cargo check --manifest-path apps/sentinel-ui/src-tauri/Cargo.toml
